@@ -2027,6 +2027,20 @@ function normalizeCursorPage(container, mapper) {
   }
 }
 
+// Update the visible entries only after the local receiver acknowledges a move.
+function reorderedQueueRows(items, from, to) {
+  var first = Math.min(from, to)
+  var last = Math.max(from, to)
+  var shift = from < to ? -1 : 1
+  return items.map(function(item) {
+    var position = item.queuePosition
+    if (position < first || position > last) return item
+    return Object.assign({}, item, {
+      queuePosition: position === from ? to : position + shift
+    })
+  }).sort(function(left, right) { return left.queuePosition - right.queuePosition })
+}
+
 function filteredSorted(items, filterText, sortKey) {
   var source = Array.isArray(items) ? items : []
   var term = String(filterText || "").trim().toLowerCase()

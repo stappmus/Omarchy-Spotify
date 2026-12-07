@@ -324,8 +324,8 @@ Item {
   property var queue: []
   property var queueSnapshot: null
   property bool queueMoving: false
-  readonly property bool queueEditableDevice: spotifyApi.nativeSession !== null
-    && queueSnapshot !== null && queueSnapshot.queue_editable && !useRemotePlayback
+  readonly property bool queueEditableDevice: backendClient.ready && backendClient.lastState
+    && backendClient.lastState.queue_move_supported === true && queueSnapshot !== null && queueSnapshot.queue_editable && !useRemotePlayback
     && localDeviceId !== "" && queueSnapshot.device_id === localDeviceId
   readonly property bool queueMatchesPlayback: queueSnapshot !== null
     && (!currentUri || !currentUri.startsWith("spotify:") || queueSnapshot.track_uri === currentUri)
@@ -2859,25 +2859,31 @@ Item {
         || queue.indexOf(item) < 0 || queue.indexOf(destination) < 0) return false
     var expected = dataSerial
     var snapshot = queueSnapshot
+    var from = item.queuePosition
+    var to = destination.queuePosition
     queueMoving = true
-    spotifyApi.request("PUT", "/me/player/queue", null, {
-      device_id: snapshot.device_id,
+    backendClient.sendCommand("move_queue_entry", {
       queue_snapshot: snapshot.queue_snapshot,
-      from: item.queuePosition,
-      to: destination.queuePosition
-    }, function(status, payload, error) {
+      from: from,
+      to: to
+    }, function(ok, result, error) {
       if (expected !== root.dataSerial) return
       root.queueMoving = false
-      if (error) root.fail(error)
+      if (ok && result && result.queue_snapshot
+          && root.queueSnapshot === snapshot && root.queueEditableDevice
+          && root.queueMatchesPlayback) {
+        root.queueSnapshot = Object.assign({}, snapshot, {
+          queue_snapshot: result.queue_snapshot
+        })
+        root.queue = Api.reorderedQueueRows(root.queue, from, to)
+        if (callback) callback(to)
+        return
+      }
+      if (!ok) root.fail(error || "Could not move the queued track")
       root.loadQueue(function() {
-        if (expected !== root.dataSerial || !callback) return
-        var confirmed = !error && root.queueSnapshot
-          && root.queueSnapshot.device_id === snapshot.device_id
-          && root.queueSnapshot.playback_id === snapshot.playback_id
-          && root.queueSnapshot.track_uri === snapshot.track_uri
-        callback(confirmed ? destination.queuePosition : null)
+        if (expected === root.dataSerial && callback) callback(null)
       })
-    }, { priority: "interactive", retryRateLimit: false })
+    })
     return true
   }
 

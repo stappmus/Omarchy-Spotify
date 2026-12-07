@@ -8,6 +8,7 @@ use super::router::{api_error, query_value, upstream_error};
 use super::session::SpotifySession;
 use anyhow::anyhow;
 use futures::StreamExt;
+use librespot_connect::playback_queue_snapshot;
 use librespot_core::dealer::protocol::{Message, TransferOptions};
 use librespot_core::session::Session;
 use librespot_core::spclient::TransferRequest;
@@ -17,12 +18,10 @@ use librespot_protocol::connect::{
     PutStateRequest,
 };
 use librespot_protocol::devices::DeviceType;
-use librespot_protocol::player::{PlayerState, ProvidedTrack};
+use librespot_protocol::player::ProvidedTrack;
 use protobuf::{EnumOrUnknown, Message as _, MessageField};
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,7 +31,6 @@ const QUEUE_LENGTH: usize = 20;
 
 pub struct Observer {
     cluster: Mutex<Cluster>,
-    queue_move: tokio::sync::Mutex<()>,
 }
 
 impl Observer {
@@ -59,7 +57,6 @@ impl Observer {
         session.set_connection_id(&connection_id);
         let observer = Arc::new(Self {
             cluster: Mutex::new(register(session).await?),
-            queue_move: tokio::sync::Mutex::new(()),
         });
 
         let weak = Arc::downgrade(&observer);
@@ -316,32 +313,6 @@ fn queue_is_editable(cluster: &Cluster) -> bool {
             .is_empty()
 }
 
-fn queue_snapshot(state: &PlayerState) -> String {
-    // The local receiver hashes only URIs into its revision. Include queue
-    // entry UIDs so a change between duplicate tracks also invalidates a move.
-    let entries: Vec<_> = state
-        .next_tracks
-        .iter()
-        .map(|track| (&track.uid, &track.uri, &track.provider))
-        .collect();
-    let snapshot = json!([
-        state.queue_revision,
-        state.playback_id,
-        state.track.uid,
-        state.track.uri,
-        entries
-    ]);
-    hex::encode(Sha1::digest(snapshot.to_string()))
-}
-
-fn queue_order_matches(observed: &[ProvidedTrack], expected: &[ProvidedTrack]) -> bool {
-    // The local receiver assigns fresh UIDs as it processes a set_queue.
-    observed
-        .iter()
-        .map(|track| (&track.uri, &track.provider))
-        .eq(expected.iter().map(|track| (&track.uri, &track.provider)))
-}
-
 pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
     let cluster = observer(session).await?.cluster();
     let state = &cluster.player_state;
@@ -358,7 +329,7 @@ pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
       "currently_playing": playable(session, &state.track.uri).await?,
       "queue": queue_playables(session, &entries).await?,
       "device_id": cluster.active_device_id,
-      "queue_snapshot": queue_snapshot(state),
+      "queue_snapshot": playback_queue_snapshot(state),
       "playback_id": state.playback_id,
       "track_uri": state.track.uri,
       "queue_editable": queue_is_editable(&cluster),
@@ -402,127 +373,6 @@ async fn queue_playables(
             Some(item)
         })
         .collect())
-}
-
-#[derive(Deserialize)]
-struct QueueMove {
-    device_id: String,
-    queue_snapshot: String,
-    from: usize,
-    to: usize,
-}
-
-fn stale_queue() -> anyhow::Error {
-    api_error(
-        StatusCode::CONFLICT,
-        "The playback queue changed. Try moving the track again.",
-    )
-}
-
-fn reordered_queue(cluster: &Cluster, change: &QueueMove) -> anyhow::Result<Vec<ProvidedTrack>> {
-    let state = &cluster.player_state;
-    if cluster.active_device_id != change.device_id
-        || queue_snapshot(state) != change.queue_snapshot
-    {
-        return Err(stale_queue());
-    }
-    if !queue_is_editable(cluster) {
-        return Err(api_error(
-            StatusCode::FORBIDDEN,
-            "Spotify cannot edit this device's queue.",
-        ));
-    }
-    let mut next = state.next_tracks.clone();
-    let first = change.from.min(change.to);
-    let last = change.from.max(change.to);
-    let Some(span) = next.get_mut(first..=last) else {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid queue position.",
-        ));
-    };
-    if span.iter().any(|entry| entry.provider != "queue") {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Only manually queued tracks can be moved.",
-        ));
-    }
-    if change.from < change.to {
-        span.rotate_left(1);
-    } else {
-        span.rotate_right(1);
-    }
-    Ok(next)
-}
-
-fn queue_command(state: &PlayerState, next: &[ProvidedTrack]) -> anyhow::Result<Value> {
-    fn tracks_json(tracks: &[ProvidedTrack]) -> anyhow::Result<Vec<Value>> {
-        tracks
-            .iter()
-            .map(|track| {
-                let encoded = protobuf_json_mapping::print_to_string(track)?;
-                Ok(serde_json::from_str(&encoded)?)
-            })
-            .collect()
-    }
-    Ok(json!({
-        "endpoint": "set_queue",
-        "queue_revision": state.queue_revision,
-        "next_tracks": tracks_json(next)?,
-        "prev_tracks": tracks_json(&state.prev_tracks)?,
-    }))
-}
-
-pub async fn move_queue_entry(
-    session: &SpotifySession,
-    body: Option<&Value>,
-) -> anyhow::Result<Value> {
-    let change: QueueMove = serde_json::from_value(body.cloned().unwrap_or(Value::Null))
-        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "Invalid queue move."))?;
-    let observer = observer(session).await?;
-    let _guard = observer.queue_move.lock().await;
-    let cluster = observer.cluster();
-    let next = reordered_queue(&cluster, &change)?;
-    if change.from == change.to {
-        return Ok(Value::Null);
-    }
-    session
-        .api()
-        .send_player_command(
-            &change.device_id,
-            queue_command(&cluster.player_state, &next)?,
-        )
-        .await
-        .map_err(command_error)?;
-    let confirmed = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let actual = observer.cluster();
-            let state = &actual.player_state;
-            if actual.active_device_id != change.device_id
-                || state.playback_id != cluster.player_state.playback_id
-                || state.track.uid != cluster.player_state.track.uid
-                || state.track.uri != cluster.player_state.track.uri
-            {
-                return Err(unconfirmed_queue_move(StatusCode::CONFLICT));
-            }
-            if queue_snapshot(state) != change.queue_snapshot {
-                if queue_order_matches(&state.next_tracks, &next) {
-                    return Ok(Value::Null);
-                }
-                return Err(unconfirmed_queue_move(StatusCode::CONFLICT));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    confirmed.unwrap_or_else(|_| Err(unconfirmed_queue_move(StatusCode::GATEWAY_TIMEOUT)))
-}
-
-fn unconfirmed_queue_move(status: StatusCode) -> anyhow::Error {
-    api_error(
-        status,
-        "Spotify did not confirm the move. Check the refreshed queue order.",
-    )
 }
 
 /// A device that refuses a command answers 403, which the Web API words as a
@@ -970,81 +820,9 @@ mod tests {
     }
 
     #[test]
-    fn reorder_moves_the_requested_duplicate_and_preserves_receiver_state() {
-        use librespot_core::dealer::protocol::Command;
-
-        let entry = |uid: &str, provider: &str| ProvidedTrack {
-            uri: "spotify:track:same".into(),
-            uid: uid.into(),
-            provider: provider.into(),
-            metadata: HashMap::from([("key".into(), "value".into())]),
-            ..Default::default()
-        };
-        let mut cluster = Cluster {
-            active_device_id: "local".into(),
-            player_state: MessageField::some(PlayerState {
-                queue_revision: "revision".into(),
-                playback_id: "playing".into(),
-                next_tracks: vec![
-                    entry("first-copy", "queue"),
-                    entry("second-copy", "queue"),
-                    entry("context", "context"),
-                ],
-                prev_tracks: vec![entry("past", "context")],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let mut change = QueueMove {
-            device_id: "local".into(),
-            queue_snapshot: queue_snapshot(&cluster.player_state),
-            from: 1,
-            to: 0,
-        };
-
-        let ordered = reordered_queue(&cluster, &change).unwrap();
-        assert_eq!(
-            ordered
-                .iter()
-                .map(|track| track.uid.as_str())
-                .collect::<Vec<_>>(),
-            ["second-copy", "first-copy", "context"]
-        );
-        let mut command = queue_command(&cluster.player_state, &ordered).unwrap();
-        command["logging_params"] = json!({});
-        let Command::SetQueue(decoded) = serde_json::from_value(command).unwrap() else {
-            panic!("receiver did not recognize the queue command");
-        };
-        assert_eq!(decoded.next_tracks, ordered);
-        assert_eq!(decoded.prev_tracks, cluster.player_state.prev_tracks);
-        assert_eq!(decoded.queue_revision, "revision");
-
-        let initial_snapshot = queue_snapshot(&cluster.player_state);
-        let mut received = ordered.clone();
-        received[0].uid = "new-uid-1".into();
-        received[1].uid = "new-uid-2".into();
-        cluster.player_state.mut_or_insert_default().next_tracks = received.clone();
-        assert_ne!(queue_snapshot(&cluster.player_state), initial_snapshot);
-        assert!(queue_order_matches(&received, &ordered));
-        received.pop();
-        assert!(!queue_order_matches(&received, &ordered));
-
-        change.queue_snapshot = queue_snapshot(&cluster.player_state);
-        change.to = 2;
-        assert!(reordered_queue(&cluster, &change).is_err());
-        change.to = 0;
-        cluster.player_state.mut_or_insert_default().queue_revision = "new".into();
-        assert!(reordered_queue(&cluster, &change).is_err());
-        change.queue_snapshot = queue_snapshot(&cluster.player_state);
-        cluster.active_device_id = "other".into();
-        assert!(reordered_queue(&cluster, &change).is_err());
-    }
-
-    #[test]
     fn an_assumed_device_is_active_before_the_dealer_says_so() {
         let observer = Observer {
             cluster: Mutex::new(Cluster::new()),
-            queue_move: tokio::sync::Mutex::new(()),
         };
         observer.assume_active("phone", Some(false));
         let cluster = observer.cluster();

@@ -1446,7 +1446,7 @@ dependencies = [
 [[package]]
 name = "librespot-audio"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "aes",
  "bytes",
@@ -1465,7 +1465,7 @@ dependencies = [
 [[package]]
 name = "librespot-connect"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "futures-util",
  "librespot-core",
@@ -1484,7 +1484,7 @@ dependencies = [
 [[package]]
 name = "librespot-core"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "aes",
  "base64",
@@ -1541,7 +1541,7 @@ dependencies = [
 [[package]]
 name = "librespot-metadata"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1558,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "librespot-oauth"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "log",
  "oauth2",
@@ -1571,7 +1571,7 @@ dependencies = [
 [[package]]
 name = "librespot-playback"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "form_urlencoded",
  "futures-util",
@@ -1594,7 +1594,7 @@ dependencies = [
 [[package]]
 name = "librespot-protocol"
 version = "0.8.0"
-source = "git+https://github.com/stappmus/librespot?rev=6d3ecd76115c08a5e606d6f6d2181932314afed2#6d3ecd76115c08a5e606d6f6d2181932314afed2"
+source = "git+https://github.com/stappmus/librespot?rev=101b6de82603caeddeab142ebe1fbb9244aed938#101b6de82603caeddeab142ebe1fbb9244aed938"
 dependencies = [
  "protobuf",
  "protobuf-codegen",
@@ -1862,7 +1862,6 @@ dependencies = [
  "mpris-server",
  "prost",
  "protobuf",
- "protobuf-json-mapping",
  "rand 0.9.5",
  "reqwest",
  "rspotify-model",

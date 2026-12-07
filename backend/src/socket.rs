@@ -181,3 +181,41 @@ async fn write_encoded(
         .context("failed to write backend message")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Command;
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn queue_move_waits_for_the_local_receiver_result() {
+        let state = StateStore::new(crate::protocol::BackendState::default());
+        let (commands, mut receiver) = mpsc::channel::<crate::engine::EngineRequest>(1);
+        let fake_engine = tokio::spawn(async move {
+            let request = receiver.recv().await.unwrap();
+            assert_eq!(
+                request.command,
+                Command::MoveQueueEntry {
+                    queue_snapshot: "before".into(),
+                    from: 2,
+                    to: 0,
+                }
+            );
+            request
+                .reply
+                .unwrap()
+                .send(Ok(json!({"queue_snapshot": "after"})))
+                .unwrap();
+        });
+        let response = handle_line(
+            r#"{"v":1,"id":2,"command":"move_queue_entry","queue_snapshot":"before","from":2,"to":0}"#,
+            &state,
+            &commands,
+        ).await;
+        fake_engine.await.unwrap();
+        let response = serde_json::to_value(response).unwrap();
+        assert_eq!(response["result"]["queue_snapshot"], "after");
+    }
+}
