@@ -7,8 +7,7 @@ import Quickshell.Services.Mpris
 import "Api.js" as Api
 
 // Shared state for the bar widget and the lazy full panel. MPRIS supplies local
-// playback changes. External Spotify Connect playback is refreshed only while
-// a UI is visible (or while a known remote item is actively playing).
+// playback changes. The native session signals remote ownership and transport changes.
 Item {
   id: root
 
@@ -3867,6 +3866,7 @@ Item {
   Connections {
     target: authManager
     function onLoginSucceeded() {
+      connectStateRefresh.restart()
       root.syncCurrentTrackSaved(true)
       daemonManager.checkCredentials()
       root.finishLoginFlow()
@@ -4134,6 +4134,16 @@ Item {
   }
 
   Timer {
+    id: connectStateRefresh
+    interval: 200
+    onTriggered: {
+      if (!root.auth.loggedIn) return
+      if (root.remotePlaybackLoading) restart()
+      else root.loadPlaybackState()
+    }
+  }
+
+  Timer {
     id: remotePlaybackTimer
     interval: Api.remotePlaybackPollInterval(root.uiVisible,
       root.useRemotePlayback, root.hasLocalPlayer)
@@ -4245,6 +4255,7 @@ Item {
 
   NativeSession {
     id: authManager
+    onPlaybackChanged: if (loggedIn) connectStateRefresh.start()
     pluginDir: root.pluginDir
     enabled: daemonManager.playbackReady && !daemonManager.usingFallbackRuntime
   }

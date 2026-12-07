@@ -2,6 +2,7 @@
 mod bridge;
 mod catalog;
 mod collection;
+mod desktop;
 mod device_login;
 mod json;
 mod library;

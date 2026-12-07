@@ -18,6 +18,18 @@ pub struct MprisAdapter {
 }
 
 impl MprisAdapter {
+    fn has_track(&self) -> bool {
+        self.state.with(|state| state.track.is_some())
+    }
+
+    fn transport(&self, command: Command) -> fdo::Result<()> {
+        if self.has_track() {
+            self.send(command)
+        } else {
+            Ok(())
+        }
+    }
+
     fn send(&self, command: Command) -> fdo::Result<()> {
         send_without_reply(&self.commands, command)
             .map_err(|error| fdo::Error::Failed(error.message))
@@ -66,22 +78,22 @@ impl RootInterface for MprisAdapter {
 
 impl PlayerInterface for MprisAdapter {
     async fn next(&self) -> fdo::Result<()> {
-        self.send(Command::Next)
+        self.transport(Command::Next)
     }
     async fn previous(&self) -> fdo::Result<()> {
-        self.send(Command::Previous)
+        self.transport(Command::Previous)
     }
     async fn pause(&self) -> fdo::Result<()> {
-        self.send(Command::Pause)
+        self.transport(Command::Pause)
     }
     async fn play_pause(&self) -> fdo::Result<()> {
-        self.send(Command::Toggle)
+        self.transport(Command::Toggle)
     }
     async fn stop(&self) -> fdo::Result<()> {
         self.send(Command::Stop)
     }
     async fn play(&self) -> fdo::Result<()> {
-        self.send(Command::Play)
+        self.transport(Command::Play)
     }
 
     async fn seek(&self, offset: Time) -> fdo::Result<()> {
@@ -188,16 +200,16 @@ impl PlayerInterface for MprisAdapter {
         Ok(1.0)
     }
     async fn can_go_next(&self) -> fdo::Result<bool> {
-        Ok(true)
+        Ok(self.has_track())
     }
     async fn can_go_previous(&self) -> fdo::Result<bool> {
-        Ok(true)
+        Ok(self.has_track())
     }
     async fn can_play(&self) -> fdo::Result<bool> {
-        Ok(true)
+        Ok(self.has_track())
     }
     async fn can_pause(&self) -> fdo::Result<bool> {
-        Ok(true)
+        Ok(self.has_track())
     }
     async fn can_seek(&self) -> fdo::Result<bool> {
         Ok(self.state.with(|state| state.track.is_some()))
@@ -252,7 +264,16 @@ pub async fn serve(
             }
             if current.track != previous_track {
                 changed.push(Property::Metadata(metadata(&current)));
-                changed.push(Property::CanSeek(current.track.is_some()));
+                let has_track = current.track.is_some();
+                if has_track != previous_track.is_some() {
+                    changed.extend([
+                        Property::CanSeek(has_track),
+                        Property::CanPlay(has_track),
+                        Property::CanPause(has_track),
+                        Property::CanGoNext(has_track),
+                        Property::CanGoPrevious(has_track),
+                    ]);
+                }
                 previous_track = current.track.clone();
             }
             if current.volume != previous_volume {
@@ -321,7 +342,7 @@ fn metadata(state: &crate::protocol::BackendState) -> Metadata {
     metadata
 }
 
-fn track_id_for(uri: &str) -> TrackId {
+pub(crate) fn track_id_for(uri: &str) -> TrackId {
     let mut id = uri
         .rsplit(':')
         .next()
@@ -344,6 +365,21 @@ fn bus_name_suffix(process_id: u32) -> String {
 mod tests {
     use super::*;
     use crate::protocol::{BackendState, Track};
+
+    #[tokio::test]
+    async fn idle_receiver_does_not_queue_transport() {
+        let (commands, mut requests) = tokio::sync::mpsc::channel(4);
+        let adapter = MprisAdapter {
+            state: StateStore::new(BackendState::default()),
+            commands,
+            shutdown: watch::channel(false).0,
+        };
+        assert!(!adapter.can_play().await.unwrap());
+        adapter.play_pause().await.unwrap();
+        adapter.next().await.unwrap();
+        adapter.previous().await.unwrap();
+        assert!(requests.try_recv().is_err());
+    }
 
     #[test]
     fn metadata_preserves_spotify_uri_for_qml() {
