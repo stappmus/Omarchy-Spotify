@@ -461,10 +461,10 @@ Item {
           ctrlHeld: root.keyboardCtrlHeld
           shiftHeld: root.keyboardShiftHeld
           altHeld: root.keyboardAltHeld
-          sequences: selected ? ["C"].concat(reorderShortcuts) : []
+          sequences: selected ? ["C"] : []
           active: root.keyboardHintsActive && (hint !== "" || selected)
-          separator: reorderShortcuts.length ? (root.keyboardShiftHeld ? " / " : "   ") : " "
-          navHint: !root.keyboardNavModifiers && reorderShortcuts.length
+          separator: reorderShortcuts.length ? "   " : " "
+          navHint: reorderShortcuts.length
             ? (hint ? hint + separator : "") + "Shift + "
               + reorderShortcuts.map(Api.shortcutKeycap).join(" / ")
             : hint
