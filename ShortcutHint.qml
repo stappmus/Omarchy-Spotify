@@ -16,6 +16,7 @@ Item {
   property bool altHeld: false
   property bool active: false
   property string navHint: ""
+  property string separator: " "
   property bool showWash: true
   property color foreground: Theme.Color.foreground
   property color accent: Theme.Color.accent
@@ -33,7 +34,7 @@ Item {
     ctrl: ctrlHeld,
     shift: shiftHeld,
     alt: altHeld
-  }, active, navHint)
+  }, active, navHint, separator)
   readonly property bool shown: label !== "" && (!parent || parent.enabled !== false)
   readonly property real reservedRight: shown
     ? keycap.implicitWidth + Style.space(4) : 0

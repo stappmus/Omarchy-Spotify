@@ -53,6 +53,7 @@ Item {
   property var reorderItemAllowed: null
   property bool dragScrollEnabled: true
   property bool showReorderHandles: false
+  property bool showReorderShortcutHints: false
   property int dragSourceIndex: -1
   property int dragDestinationIndex: -1
   property real dragSceneY: 0
@@ -460,9 +461,20 @@ Item {
           ctrlHeld: root.keyboardCtrlHeld
           shiftHeld: root.keyboardShiftHeld
           altHeld: root.keyboardAltHeld
-          sequences: selected ? ["C"] : []
+          sequences: selected ? ["C"].concat(reorderShortcuts) : []
           active: root.keyboardHintsActive && (hint !== "" || selected)
-          navHint: hint
+          separator: reorderShortcuts.length ? (root.keyboardShiftHeld ? " / " : "   ") : " "
+          navHint: !root.keyboardNavModifiers && reorderShortcuts.length
+            ? (hint ? hint + separator : "") + "Shift + "
+              + reorderShortcuts.map(Api.shortcutKeycap).join(" / ")
+            : hint
+          readonly property var reorderShortcuts: {
+            if (!selected || !root.showReorderShortcutHints || !root.canReorderItem(index)) return []
+            var keys = []
+            if (root.canReorderItem(index - 1)) keys.push("Shift+Up")
+            if (root.canReorderItem(index + 1)) keys.push("Shift+Down")
+            return keys
+          }
           readonly property string hint: {
             mediaList.currentIndex
             mediaList.count

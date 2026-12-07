@@ -69,6 +69,7 @@ Item {
   property bool draftShowLyrics: true
   property bool shortcutModeLatched: false
   property int heldModifierFlags: 0
+  property bool shiftKeyDown: false
   property bool panelCursorActive: false
   property string panelCursorRegion: "footer"
   property string panelCursorAction: "play"
@@ -680,6 +681,7 @@ Item {
   function clearShortcutMode() {
     shortcutModeLatched = false
     heldModifierFlags = 0
+    shiftKeyDown = false
     panelCursorActive = false
   }
 
@@ -703,7 +705,9 @@ Item {
 
   function noteHeldModifiers(event, pressed) {
     if (!event) return
-    heldModifierFlags = Api.shortcutModifierFlagsAfterEvent(event.modifiers,
+    if (event.key === Qt.Key_Shift && !event.isAutoRepeat) shiftKeyDown = pressed
+    var modifiers = event.modifiers | (shiftKeyDown ? Qt.ShiftModifier : 0)
+    heldModifierFlags = Api.shortcutModifierFlagsAfterEvent(modifiers,
       pressed, heldModifierFlags, hintModifierFlag(event.key))
   }
 
@@ -1497,6 +1501,7 @@ Item {
     if (!event) return false
     var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
     var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+      || (currentTab === "queue" && shiftKeyDown)
     var alt = (event.modifiers & Qt.AltModifier) !== 0
     var key = event.key
     var text = String(event.text || "").toLowerCase()
@@ -1522,8 +1527,13 @@ Item {
     if (typingInField) return false
 
     if (shift && !ctrl && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
-        && currentTab === "queue" && cursorOn("page", "list") && pageLoader.item
-        && pageLoader.item.nudge(key === Qt.Key_Up ? -1 : 1)) return true
+        && !(event.modifiers & Qt.MetaModifier)
+        && currentTab === "queue" && !showingUniversalSearch && !shortcutsBlocked
+        && pageLoader.item && pageLoader.item.editable) {
+      setPanelCursor("page", "list")
+      pageLoader.item.nudge(key === Qt.Key_Up ? -1 : 1)
+      return true
+    }
 
     if (ctrl && !shift && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
         && service && service.volumeSupported) {
@@ -1908,7 +1918,9 @@ Item {
         service.search(searchText, searchType)
     }
     Qt.callLater(function() {
-      focusScope.forceActiveFocus()
+      if (root.currentTab === "queue" && !root.showingUniversalSearch)
+        root.setPanelCursor("page", "list")
+      else focusScope.forceActiveFocus()
     })
   }
 
@@ -1962,6 +1974,7 @@ Item {
     if (service) {
       service.openView(tab, false)
       if (tab === "playlists") restorePlaylistSelection()
+      if (tab === "queue") setPanelCursor("page", "list")
       if (enteringSearch && Api.searchNeedsLoad(searchText,
           service.searchResultQuery, service.searchLoadedTypes[searchType]))
         service.search(searchText, searchType)
@@ -3073,6 +3086,7 @@ Item {
       Keys.priority: Keys.BeforeItem
       onActiveFocusChanged: if (!activeFocus) {
         root.heldModifierFlags = 0
+        root.shiftKeyDown = false
         root.shortcutModeLatched = false
       }
       Keys.onShortcutOverride: function(event) {
@@ -5824,16 +5838,7 @@ Item {
             font.bold: true
           }
 
-          Text {
-            Layout.fillWidth: true
-            Layout.leftMargin: Style.space(8)
-            text: queueRoot.showMoveControls
-              ? "Drag or press Shift+↑/↓ to move" : ""
-            color: root.muted
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
-          }
+          Item { Layout.fillWidth: true }
 
           Button {
             text: root.service && root.service.queueMoving ? "Moving…"
@@ -5862,6 +5867,7 @@ Item {
           reorderItemAllowed: function(item) { return item.manuallyQueued }
           dragScrollEnabled: false
           showReorderHandles: queueRoot.showMoveControls
+          showReorderShortcutHints: true
           emptyMessage: root.queueFilter.trim() ? "No matching songs in the queue."
             : "Nothing is queued to play next."
           onSourceItemsChanged: cancelReorder()

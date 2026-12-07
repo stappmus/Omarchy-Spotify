@@ -459,7 +459,7 @@ function shortcutKeycap(sequence) {
   return key
 }
 
-function shortcutHintCaption(sequences, held, active) {
+function shortcutHintCaption(sequences, held, active, separator) {
   if (active === false) return ""
   var list = shortcutSequenceList(sequences)
   var labels = []
@@ -471,14 +471,15 @@ function shortcutHintCaption(sequences, held, active) {
     seen[label] = true
     labels.push(label)
   }
-  return labels.join(" ")
+  return labels.join(separator === undefined ? " " : separator)
 }
 
-function shortcutOverlayLabel(sequences, held, active, navHint) {
+function shortcutOverlayLabel(sequences, held, active, navHint, separator) {
   if (active === false) return ""
   var nav = String(navHint || "")
-  var chord = shortcutHintCaption(sequences, held, true)
-  if (nav && chord && nav !== chord) return nav + " " + chord
+  var chord = shortcutHintCaption(sequences, held, true, separator)
+  if (nav && chord && nav !== chord)
+    return nav + (separator === undefined ? " " : separator) + chord
   if (nav) return nav
   return chord
 }
