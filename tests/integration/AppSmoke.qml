@@ -74,6 +74,15 @@ ShellRoot {
       spotifyService.clearSearch()
       if (spotifyService.searchQuery !== "") throw new Error("Search state did not clear")
       var removed = null
+      var queueWrite = null
+      var queuedTracks = [
+        {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
+          queue_position: 0, manually_queued: true},
+        {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
+          queue_position: 2, manually_queued: true},
+        {type: "track", id: "next", name: "Continuation", uri: "spotify:track:next",
+          queue_position: 3, manually_queued: false}
+      ]
       var volumes = []
       var confirmations = []
       spotifyService.api.nativeSession = {
@@ -86,6 +95,17 @@ ShellRoot {
           } else if (path === "/me/player/volume") {
             volumes.push([query.device_id, query.volume_percent])
             confirmations.push(done)
+          } else if (path === "/me/player/queue" && method === "PUT") {
+            queueWrite = body
+            done(200, null, "")
+          } else if (path === "/me/player/queue") {
+            done(200, {
+              queue: queuedTracks,
+              device_id: "local123",
+              playback_id: "playing",
+              queue_snapshot: queueWrite ? "second" : "first",
+              queue_editable: true
+            }, "")
           } else if (path === base)
             done(200, {type: "playlist", id: "test", name: "Playlist", collaborative: true, items: {total: 3}}, "")
           else if (path === base + "/items?limit=50")
@@ -110,6 +130,23 @@ ShellRoot {
       if (!removed || removed.snapshot_id !== "revision"
           || JSON.stringify(removed.items) !== JSON.stringify([{uri: "spotify:track:song", positions: [2]}]))
         throw new Error("Removing a duplicate lost its position or revision")
+
+      spotifyService.localDeviceId = "local123"
+      spotifyService.loadQueue()
+      if (!spotifyService.canMoveQueue || spotifyService.queue.length !== 3)
+        throw new Error("Local queue did not load editable entries")
+      var destination = null
+      spotifyService.moveQueueItem(spotifyService.queue[1], spotifyService.queue[2])
+      if (queueWrite) throw new Error("Playback context unexpectedly became movable")
+      spotifyService.moveQueueItem(spotifyService.queue[1], spotifyService.queue[0],
+        function(position) { destination = position })
+      if (!queueWrite || queueWrite.from !== 2 || queueWrite.to !== 0
+          || queueWrite.queue_snapshot !== "first" || destination !== 0
+          || spotifyService.queueSnapshot.queue_snapshot !== "second")
+        throw new Error("Queue move lost the duplicate entry's position or the refreshed snapshot")
+      spotifyService.localDeviceId = "other"
+      if (spotifyService.canMoveQueue)
+        throw new Error("Queue remained editable after changing device")
 
       function selectSpeaker(id, percent) {
         spotifyService.remotePlayback = {device: {id: id, name: "Speaker", active: true,

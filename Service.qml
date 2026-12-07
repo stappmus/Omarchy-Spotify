@@ -321,6 +321,12 @@ Item {
     selectedPlaylist, playlistItems.length, playlistItemsError,
     playlistItemsStatus, currentUserId)
   property var queue: []
+  property var queueSnapshot: null
+  property bool queueMoving: false
+  readonly property bool canMoveQueue: spotifyApi.nativeSession !== null
+    && queueSnapshot !== null && queueSnapshot.queue_editable && !useRemotePlayback
+    && localDeviceId !== "" && queueSnapshot.device_id === localDeviceId
+    && !queueLoading && !queueMoving
   property var devices: []
   property var apiDevices: []
   property string pendingDeviceLoadError: ""
@@ -2780,7 +2786,7 @@ Item {
   }
 
   function loadQueue(callback, serial) {
-    if (queueLoading) {
+    if (queueLoading || queueMoving) {
       if (typeof callback === "function") callback()
       return
     }
@@ -2790,19 +2796,58 @@ Item {
       function(status, payload, error) {
         if (expected !== root.dataSerial) return
         root.queueLoading = false
-        if (error) root.fail(error)
-        else {
+        if (error) {
+          root.queueSnapshot = null
+          root.fail(error)
+        } else {
           var source = payload && Array.isArray(payload.queue) ? payload.queue : []
           var next = []
           for (var i = 0; i < source.length && next.length < 100; i++) {
             var track = Api.normalizeTrack(source[i], 96)
-            if (track) next.push(track)
+            if (track) {
+              track.queuePosition = source[i].queue_position
+              track.manuallyQueued = source[i].manually_queued === true
+              next.push(track)
+            }
           }
+          root.queueSnapshot = payload && payload.queue_snapshot ? {
+            device_id: payload.device_id,
+            queue_snapshot: payload.queue_snapshot,
+            playback_id: payload.playback_id,
+            queue_editable: payload.queue_editable
+          } : null
           root.queue = next
           root.queueLoaded = true
         }
         if (typeof callback === "function") callback()
       })
+  }
+
+  function moveQueueItem(item, destination, callback) {
+    if (!canMoveQueue || !item || !destination || item === destination
+        || !item.manuallyQueued || !destination.manuallyQueued
+        || queue.indexOf(item) < 0 || queue.indexOf(destination) < 0) return
+    var expected = dataSerial
+    var snapshot = queueSnapshot
+    queueMoving = true
+    spotifyApi.request("PUT", "/me/player/queue", null, {
+      device_id: snapshot.device_id,
+      queue_snapshot: snapshot.queue_snapshot,
+      playback_id: snapshot.playback_id,
+      from: item.queuePosition,
+      to: destination.queuePosition
+    }, function(status, payload, error) {
+      if (expected !== root.dataSerial) return
+      root.queueSnapshot = null
+      root.queueMoving = false
+      if (error) root.fail(error)
+      root.loadQueue(function() {
+        if (error || expected !== root.dataSerial || !root.queueSnapshot
+            || root.queueSnapshot.device_id !== snapshot.device_id
+            || root.queueSnapshot.playback_id !== snapshot.playback_id) return
+        if (callback) callback(destination.queuePosition)
+      })
+    }, { priority: "interactive", retryRateLimit: false })
   }
 
   SearchController {
@@ -3732,6 +3777,8 @@ Item {
     currentUserId = ""
     currentUserName = ""
     queue = []
+    queueSnapshot = null
+    queueMoving = false
     queueLoaded = false
     devices = []
     apiDevices = []

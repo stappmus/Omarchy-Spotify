@@ -50,6 +50,7 @@ Item {
   readonly property int listCount: mediaList.count
   property bool allowReorder: false
   property bool reorderBusy: false
+  property var reorderItemAllowed: null
   property int dragSourceIndex: -1
   property int dragDestinationIndex: -1
   property real dragSceneY: 0
@@ -141,6 +142,10 @@ Item {
     }
   }
 
+  function selectIndex(index) {
+    if (index >= 0 && index < mediaList.count) mediaList.currentIndex = index
+  }
+
   function activateCurrent() {
     if (mediaList.currentItem) mediaList.currentItem.triggerPrimary()
   }
@@ -218,7 +223,8 @@ Item {
   function updateReorder(sceneY) {
     if (dragSourceIndex < 0) return
     dragSceneY = sceneY
-    dragDestinationIndex = reorderIndexAtSceneY(sceneY)
+    var target = reorderIndexAtSceneY(sceneY)
+    dragDestinationIndex = canReorderItem(target) ? target : -1
     var center = mediaList.mapToItem(null, mediaList.width / 2, 0)
     var point = mediaList.mapFromItem(null, center.x, sceneY)
     var edge = Math.min(Style.space(48), mediaList.height / 3)
@@ -226,8 +232,13 @@ Item {
       : (point.y > mediaList.height - edge ? 1 : 0)
   }
 
+  function canReorderItem(index) {
+    return canReorder && index >= 0 && index < visibleItems.length
+      && (!reorderItemAllowed || reorderItemAllowed(visibleItems[index]))
+  }
+
   function beginReorder(index, sceneY) {
-    if (!canReorder || index < 0 || index >= visibleItems.length) return
+    if (!canReorderItem(index)) return
     mediaList.cancelFlick()
     dragSourceIndex = index
     dragDestinationIndex = index
@@ -420,7 +431,7 @@ Item {
         showQueue: root.showQueue
         showPlaylist: root.showPlaylist
         showSave: root.showSave
-        reorderEnabled: root.canReorder
+        reorderEnabled: root.canReorderItem(index)
         reorderDragging: root.dragSourceIndex === index
         reorderDropIndicator: root.dragDestinationIndex === index
           && root.dragSourceIndex !== index

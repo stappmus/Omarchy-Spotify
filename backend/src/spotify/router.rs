@@ -56,6 +56,7 @@ enum Route {
     Volume,
     Transfer,
     AddToQueue,
+    MoveQueueEntry,
 }
 
 impl Route {
@@ -68,6 +69,7 @@ impl Route {
             ("GET", ["me", "player"]) => Self::PlaybackState,
             ("GET", ["me", "player", "devices"]) => Self::Devices,
             ("GET", ["me", "player", "queue"]) => Self::Queue,
+            ("PUT", ["me", "player", "queue"]) => Self::MoveQueueEntry,
             ("PUT", ["me", "player", "play"]) => Self::Play,
             ("PUT", ["me", "player", "pause"]) => Self::Pause,
             ("POST", ["me", "player", "next"]) => Self::Next,
@@ -228,6 +230,7 @@ async fn run(
         Route::PlaybackState => player::playback_state(session).await,
         Route::Devices => player::devices(session).await,
         Route::Queue => player::queue(session).await,
+        Route::MoveQueueEntry => player::move_queue_entry(session, body).await,
         Route::Play => player::play(session, query, body).await,
         Route::Pause => player::simple(session, query, "pause").await,
         Route::Next => player::simple(session, query, "skip_next").await,

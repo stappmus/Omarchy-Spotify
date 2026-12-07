@@ -20,6 +20,7 @@ librespot-protocol = { git = "https://github.com/stappmus/librespot", rev = "6d3
 bytes = "1"
 http = "1"
 protobuf = "3.7"
+protobuf-json-mapping = "3.7"
 prost = "0.14"
 chrono = "0.4"
 futures = "0.3"
