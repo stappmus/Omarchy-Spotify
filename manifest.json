@@ -44,7 +44,8 @@
       "maxBarTextWidth": "240",
       "fixedBarWidth": "Off",
       "audioQuality": "320 kbps",
-      "showArtwork": "On"
+      "showArtwork": "On",
+      "showBarWidget": "On"
     },
     "schema": [
       {
@@ -63,6 +64,17 @@
         "step": 5,
         "defaultValue": 15,
         "description": "Minutes after the player closes when no media is loaded. Paused media stays available to resume. Use 0 to keep this computer available even while the player is closed."
+      },
+      {
+        "key": "showBarWidget",
+        "type": "enum",
+        "label": "Show Spotify in bar",
+        "options": [
+          "On",
+          "Off"
+        ],
+        "defaultValue": "On",
+        "description": "Show the Spotify icon and track information in the bar."
       },
       {
         "key": "showMiniPlayer",

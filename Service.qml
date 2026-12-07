@@ -39,6 +39,7 @@ Item {
   readonly property var defaultSettingValues: ({
     deviceName: "Omarchy Spotify",
     idleShutdownMinutes: 15,
+    showBarWidget: "On",
     showMiniPlayer: "On",
     showVinylRecord: "Off",
     shortcutPlayer: "Omarchy Music app",
@@ -61,6 +62,7 @@ Item {
   readonly property string deviceName: String(settings.deviceName || "Omarchy Spotify").trim() || "Omarchy Spotify"
   readonly property int idleShutdownMinutes: Math.max(0, Math.min(1440,
     Math.floor(Number(settings.idleShutdownMinutes) || 0)))
+  readonly property bool showBarWidget: String(settings.showBarWidget || "On") !== "Off"
   readonly property bool showMiniPlayer: String(settings.showMiniPlayer || "On") !== "Off"
   readonly property bool showVinylRecord: String(settings.showVinylRecord || "Off") === "On"
   readonly property string shortcutPlayer: Api.normalizedShortcutPlayer(
@@ -511,7 +513,7 @@ Item {
   function normalizedSettings(values) {
     var next = defaults()
     var source = values || {}
-    var keys = ["deviceName", "idleShutdownMinutes", "showMiniPlayer",
+    var keys = ["deviceName", "idleShutdownMinutes", "showBarWidget", "showMiniPlayer",
       "showVinylRecord", "shortcutPlayer", "shortcutHints", "showLyrics", "showArtwork", "showTrackTitle", "showArtistName",
       "showPausedTrack", "scrollBarText", "scrollSpeed", "maxBarTextWidth",
       "fixedBarWidth", "audioQuality", "clientId"]
@@ -522,6 +524,7 @@ Item {
     next.deviceName = String(next.deviceName || "Omarchy Spotify").trim() || "Omarchy Spotify"
     next.idleShutdownMinutes = Math.max(0, Math.min(1440,
       Math.floor(Number(next.idleShutdownMinutes) || 0)))
+    next.showBarWidget = String(next.showBarWidget || "On") === "Off" ? "Off" : "On"
     next.showMiniPlayer = String(next.showMiniPlayer || "On") === "Off" ? "Off" : "On"
     next.showVinylRecord = String(next.showVinylRecord || "Off") === "On" ? "On" : "Off"
     next.shortcutPlayer = Api.normalizedShortcutPlayer(next.shortcutPlayer)

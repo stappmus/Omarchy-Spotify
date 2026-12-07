@@ -509,6 +509,7 @@ BarWidget {
     if (spotify) spotify.applySettings(settings)
   }
 
+  visible: spotify ? spotify.showBarWidget : setting("showBarWidget", "On") !== "Off"
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 

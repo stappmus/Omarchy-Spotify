@@ -526,6 +526,8 @@ if grep -E '^[[:space:]]*uses:' \
 fi
 jq -e '.version == "1.1.0"
   and .barWidget.defaultSection == "left"
+  and .barWidget.defaults.showBarWidget == "On"
+  and (.barWidget.schema[] | select(.key == "showBarWidget").defaultValue) == "On"
   and .barWidget.defaults.showMiniPlayer == "On"
   and (.barWidget.schema[] | select(.key == "showMiniPlayer").defaultValue) == "On"
   and .barWidget.defaults.showPausedTrack == "On"
