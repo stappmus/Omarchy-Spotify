@@ -13,6 +13,12 @@ ShellRoot {
   Plugin.Panel { id: panel; service: spotifyService; width: 1280; height: 800 }
   QtObject {
     id: testBar
+    function hideTooltip(owner) {}
+    property var activePopout: null
+    property var popupCard: null
+    function notePopoutCard(card) { popupCard = card }
+    function requestPopout(owner) { activePopout = owner }
+    function releasePopout(owner) { activePopout = null }
     property var shell: host
     property bool vertical: false
     property bool foregroundAnimationEnabled: false
@@ -23,7 +29,8 @@ ShellRoot {
     property color barForeground: "white"
     property color background: "black"
   }
-  Plugin.BarWidget { id: widget; bar: testBar }
+  Window { id: widgetWindow; width: 200; height: 32 }
+  Plugin.BarWidget { id: widget; parent: widgetWindow.contentItem; bar: testBar }
   Plugin.MediaRow {
     id: measuredRow
     width: 240
@@ -43,6 +50,25 @@ ShellRoot {
       if (spotifyService.pluginDir !== expected) throw new Error("Public manifest lost plugin path")
       if (!spotifyService.settingsReady || spotifyService.settings.clientId !== "invalid")
         throw new Error("Public centerEnd settings not loaded")
+      // The offscreen runner omits the Wayland bar widget.
+      if (Quickshell.env("QT_QPA_PLATFORM") === "wayland") {
+        if (!widget.visible) throw new Error("Spotify widget hidden by default")
+        spotifyService.persistSettings({showBarWidget: "Off"})
+        if (widget.visible || spotifyService.shortcutSurface() !== widget)
+          throw new Error("Hidden widget must remain available for shortcuts")
+        if (spotifyService.invokePlayerShortcut("toggleMiniPlayerShortcut") !== "opened"
+            || testBar.activePopout !== widget || !widget.popupOpen)
+          throw new Error("Shortcut failed to open the mini-player with its bar slot hidden")
+        var card = testBar.popupCard
+        if (!card || card.screen !== widgetWindow.screen.name || card.width <= 0
+            || card.height <= 0 || card.x < 0 || card.y < 0)
+          throw new Error("Hidden widget’s mini-player has no visible card on the bar screen")
+        if (spotifyService.invokePlayerShortcut("toggleMiniPlayerShortcut") !== "closed"
+            || testBar.activePopout || widget.popupOpen)
+          throw new Error("Shortcut failed to close the hidden widget’s mini-player")
+        spotifyService.persistSettings({showBarWidget: "On"})
+        if (!widget.visible) throw new Error("Restoring bar visibility failed")
+      }
       spotifyService.applySettings({})
       if (spotifyService.settings.showArtwork !== "Off") throw new Error("Empty widget push reset settings")
       if (!receiver.control("speaker123", "volume", "10") || !receiver.control("speaker123", "volume", "25"))

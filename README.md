@@ -124,6 +124,10 @@ Music app, toggles the full player, or toggles the mini-player. Separate
 bindings can call `toggleMiniPlayer` or `toggleFullPlayer` on the same
 `quickshell.spotify.player` target.
 
+To hide the Spotify icon and track information, turn off **Show Spotify in bar**
+in the player's Settings. You can restore it there or run
+`omarchy bar set quickshell.spotify showBarWidget On`.
+
 Raise or lower Spotify volume from a keybinding without opening the player:
 
 ```bash

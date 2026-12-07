@@ -60,6 +60,7 @@ Item {
   property string draftClientId: ""
   property string draftDeviceName: "Omarchy Spotify"
   property string draftIdleMinutes: "15"
+  property bool draftShowBarWidget: true
   property bool draftShowMiniPlayer: true
   property bool draftShowArtwork: true
   property bool draftShowVinylRecord: false
@@ -198,6 +199,7 @@ Item {
     draftClientId = String(service.settings.clientId || "")
     draftDeviceName = service.deviceName
     draftIdleMinutes = String(service.idleShutdownMinutes)
+    draftShowBarWidget = service.showBarWidget
     draftShowMiniPlayer = service.showMiniPlayer
     draftShowArtwork = service.artworkEnabled
     draftShowVinylRecord = service.showVinylRecord
@@ -220,6 +222,7 @@ Item {
       deviceName: String(draftDeviceName || "").trim() || "Omarchy Spotify",
       idleShutdownMinutes: Math.max(0, Math.min(1440,
         Math.floor(Number(draftIdleMinutes) || 0))),
+      showBarWidget: draftShowBarWidget ? "On" : "Off",
       showMiniPlayer: draftShowMiniPlayer ? "On" : "Off",
       showArtwork: draftShowArtwork ? "On" : "Off",
       showVinylRecord: draftShowVinylRecord ? "On" : "Off",
@@ -6582,6 +6585,17 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: true
+              }
+
+              Button {
+                text: "Show Spotify in bar · " + (root.draftShowBarWidget ? "On" : "Off")
+                foreground: root.foreground
+                selected: root.draftShowBarWidget
+                tooltipText: "Show the icon and track information. Restore with: omarchy bar set quickshell.spotify showBarWidget On"
+                onClicked: {
+                  root.draftShowBarWidget = !root.draftShowBarWidget
+                  root.persistDraftSettings()
+                }
               }
 
               Button {
