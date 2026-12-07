@@ -1043,11 +1043,11 @@ BarWidget {
               horizontalPadding: Style.space(4)
               verticalPadding: Style.space(2)
               tooltipText: root.spotify && root.spotify.currentTrackSaveChecking
-                ? "Checking liked status…"
+                ? "Checking library status…"
                 : (root.spotify && root.spotify.currentTrackSaveBusy
-                  ? "Updating liked status…"
+                  ? "Updating library status…"
                   : (root.spotify && root.spotify.currentTrackSaved
-                    ? "Remove like" : "Like this song"))
+                    ? "Remove from library" : "Save to library"))
               onClicked: if (root.spotify)
                 root.spotify.toggleCurrentTrackSaved()
               onHovered: function(on) {

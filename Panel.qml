@@ -2654,7 +2654,7 @@ Item {
           && root.contextItem.type !== "chapter"
         text: root.service && root.service.isSaved(root.contextItem)
           ? "Remove from library" : "Save to library"
-        iconText: root.service && root.service.isSaved(root.contextItem) ? "󰓎" : "󰋑"
+        iconText: root.service && root.service.isSaved(root.contextItem) ? "󰋑" : "󰋕"
         onClicked: {
           mediaContextMenu.close()
           if (root.service) root.service.toggleSaved(root.contextItem)
@@ -4129,11 +4129,11 @@ Item {
                       horizontalPadding: Style.space(4)
                       verticalPadding: Style.space(2)
                       tooltipText: root.service && root.service.currentTrackSaveChecking
-                        ? "Checking liked status…"
+                        ? "Checking library status…"
                         : (root.service && root.service.currentTrackSaveBusy
-                          ? "Updating liked status…"
+                          ? "Updating library status…"
                           : (root.service && root.service.currentTrackSaved
-                            ? "Remove like" : "Like this song"))
+                            ? "Remove from library" : "Save to library"))
                       hasCursor: root.cursorOn("footer", "like")
                       onClicked: if (root.service)
                         root.service.toggleCurrentTrackSaved()
@@ -4849,7 +4849,7 @@ Item {
                 text: root.service && root.service.isSaved(root.service.detailItem)
                   ? "Saved" : "Save"
                 iconText: root.service && root.service.isSaved(root.service.detailItem)
-                  ? "󰓎" : "󰋑"
+                  ? "󰋑" : "󰋕"
                 foreground: Theme.Color.urgent
                 accent: Theme.Color.urgent
                 focusable: false

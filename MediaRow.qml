@@ -30,7 +30,8 @@ BorderSurface {
 
   readonly property bool durationActionVisible: itemData
     && itemData.kind === "item" && Number(itemData.durationMs) > 0
-  readonly property bool saveActionVisible: showSave && !saved && itemData
+  readonly property bool saveActionVisible: showSave && itemData
+    && (!saved || itemData.type === "track")
     && !!itemData.uri && itemData.type !== "chapter"
   readonly property bool playlistActionVisible: showPlaylist && itemData
     && ["track", "episode"].indexOf(itemData.type) >= 0
@@ -283,10 +284,10 @@ BorderSurface {
         id: saveButton
         objectName: "media-row-save"
         visible: root.saveActionVisible
-        iconText: "󰋑"
+        iconText: root.saved ? "󰋑" : "󰋕"
         foreground: Theme.Color.urgent
         accent: Theme.Color.urgent
-        tooltipText: "Save to library"
+        tooltipText: root.saved ? "Remove from library" : "Save to library"
         horizontalPadding: Style.space(7)
         onClicked: root.saveRequested(root.itemData)
       }
