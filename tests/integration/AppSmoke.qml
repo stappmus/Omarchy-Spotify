@@ -1,4 +1,5 @@
 import QtQuick
+import QtTest
 import Quickshell
 import "plugin" as Plugin
 
@@ -31,10 +32,18 @@ ShellRoot {
     showQueue: true
     showSave: true
   }
+  TestCase { id: assertions; when: false }
   Timer {
     interval: 20
     running: true
     onTriggered: {
+      var heart = assertions.findChild(measuredRow, "media-row-save")
+      if (!heart.visible || heart.iconText !== "󰋕" || heart.tooltipText !== "Save to library")
+        throw new Error("Unsaved track needs an outlined save button")
+      measuredRow.saved = true
+      if (!heart.visible || heart.iconText !== "󰋑" || heart.tooltipText !== "Remove from library")
+        throw new Error("Saved track needs a filled remove button")
+      measuredRow.saved = false
       var fullWidth = measuredRow.fullActionWidth
       measuredRow.actionsExpanded = true
       if (Math.abs(measuredRow.fullActionWidth - fullWidth) > 0.1)
@@ -83,7 +92,13 @@ ShellRoot {
           if (method === "DELETE" && path === base + "/items") {
             removed = body
             done(200, {snapshot_id: "updated"}, "")
-          } else if (path === "/me/player/volume") {
+          } else if (path === "/me/library/contains")
+            done(200, [true], "")
+          else if (path === "/me/player/queue")
+            done(200, {queue: [{type: "track", id: "queued", uri: "spotify:track:queued", name: "Queued"}]}, "")
+          else if (path === base + "/items")
+            done(200, {items: [track]}, "")
+          else if (path === "/me/player/volume") {
             volumes.push([query.device_id, query.volume_percent])
             confirmations.push(done)
           } else if (path === base)
@@ -96,6 +111,12 @@ ShellRoot {
           return null
         }
       }
+      spotifyService.openPlaylist({id: "test"})
+      if (!spotifyService.isSaved(spotifyService.playlistItems[0]))
+        throw new Error("Playlist did not check saved status")
+      spotifyService.loadQueue()
+      if (!spotifyService.isSaved(spotifyService.queue[0]))
+        throw new Error("Queue did not check saved status")
       spotifyService.openDetail({kind: "context", type: "playlist", id: "test"}, "", 3)
       if (spotifyService.detailItems.length !== 3 || spotifyService.detailNext
           || spotifyService.detailItems[0].name !== "Song"

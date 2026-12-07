@@ -1819,6 +1819,7 @@ Item {
         var playlistPage = Api.playlistPageState(root.playlistItems, page.items,
           append, page.next)
         root.playlistItems = playlistPage.items
+        root.checkSavedItems(page.items)
         root.playlistItemsNext = playlistPage.next
         if (Api.playlistRestoreShouldContinue(root.playlistItems.length,
             root.playlistRestoreTargetCount, root.playlistItemsNext))
@@ -2799,6 +2800,7 @@ Item {
             if (track) next.push(track)
           }
           root.queue = next
+          root.checkSavedItems(next)
           root.queueLoaded = true
         }
         if (typeof callback === "function") callback()
