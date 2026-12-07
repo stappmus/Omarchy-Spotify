@@ -165,8 +165,12 @@ fn resolve_pages(value: &mut Value, path: &str, query: &[(&str, String)]) {
     }
 }
 pub async fn serve(config: BackendConfig) -> Result<()> {
+    use sha1::{Digest, Sha1};
+    let local_id = hex::encode(Sha1::digest(config.device_name.as_bytes()));
     session::configure(config);
     let (tx, mut rx) = mpsc::channel::<Value>(32);
+    let desktop = super::desktop::monitor(local_id, tx.downgrade());
+
     let writer = tokio::spawn(async move {
         let mut output = tokio::io::stdout();
         while let Some(message) = rx.recv().await {
@@ -177,6 +181,15 @@ pub async fn serve(config: BackendConfig) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     });
+    let result = tokio::select! {
+        result = serve_requests(tx) => result,
+        _ = desktop, if std::env::var_os("OMARCHY_SPOTIFY_DESKTOP_CONTROLS").is_some() => Ok(()),
+    };
+    writer.await??;
+    result
+}
+
+async fn serve_requests(tx: mpsc::Sender<Value>) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut jobs = JoinSet::new();
     let mut aborts = std::collections::HashMap::<u64, tokio::task::AbortHandle>::new();
@@ -263,8 +276,7 @@ pub async fn serve(config: BackendConfig) -> Result<()> {
     }
     jobs.abort_all();
     while jobs.join_next().await.is_some() {}
-    drop(tx);
-    writer.await??;
+
     Ok(())
 }
 #[cfg(test)]

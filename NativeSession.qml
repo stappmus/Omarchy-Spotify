@@ -29,6 +29,7 @@ Item {
   function tokenIsFresh() { return loggedIn }
   signal loginSucceeded()
   signal loggedOut()
+  signal playbackChanged()
   signal sessionUnavailable(string reason)
 
   function finishWaiters(token, error) {
@@ -67,6 +68,7 @@ Item {
   function handleLine(line) {
     var message = Api.parseJson(line, null)
     if (!message) return
+    if (message.type === "playbackChanged") { playbackChanged(); return }
     if (message.type === "pairing" && loginBusy && pending[String(message.id)]) {
       var url = String(message.url || "")
       if (!/^https:\/\/(accounts\.spotify\.com|www\.spotify\.com|spotify\.com)\//.test(url)) return

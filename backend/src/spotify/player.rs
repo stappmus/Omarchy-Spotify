@@ -21,14 +21,15 @@ use protobuf::{EnumOrUnknown, Message as _, MessageField};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 const CONNECTION_ID_TIMEOUT: Duration = Duration::from_secs(10);
 const QUEUE_LENGTH: usize = 20;
 
 pub struct Observer {
-    cluster: Mutex<Cluster>,
+    pub(super) cluster: watch::Sender<Cluster>,
 }
 
 impl Observer {
@@ -54,7 +55,7 @@ impl Observer {
             .ok_or_else(|| anyhow!("dealer closed"))??;
         session.set_connection_id(&connection_id);
         let observer = Arc::new(Self {
-            cluster: Mutex::new(register(session).await?),
+            cluster: watch::channel(register(session).await?).0,
         });
 
         let weak = Arc::downgrade(&observer);
@@ -69,16 +70,16 @@ impl Observer {
                         Ok(cluster) => Some(cluster),
                         Err(e) => {
                           log::warn!("connect-state observer failed to register again: {e:#}");
-                          None
+                          break
                         }
                       }
                     }
-                    Some(Err(_)) => None,
+                    Some(Err(_)) => break,
                     None => break,
                   },
                   update = updates.next() => match update {
                     Some(Ok(mut update)) => update.cluster.take(),
-                    Some(Err(_)) => None,
+                    Some(Err(_)) => break,
                     None => break,
                   },
                 };
@@ -86,30 +87,34 @@ impl Observer {
                     break;
                 };
                 if let Some(cluster) = cluster {
-                    *observer.cluster.lock().unwrap_or_else(|e| e.into_inner()) = cluster;
+                    observer.cluster.send_replace(cluster);
                 }
+            }
+            if let Some(observer) = weak.upgrade() {
+                // A closed subscription cannot receive a new connection ID.
+                // Recreate the observer with the next authenticated session.
+                session.shutdown();
+                observer.cluster.send_replace(Cluster::default());
             }
         });
         Ok(observer)
     }
 
     fn cluster(&self) -> Cluster {
-        self.cluster
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.cluster.borrow().clone()
     }
 
     /// A device that just got a transfer or a targeted command is active, before
     /// the dealer pushes the cluster that says so.
     fn assume_active(&self, device_id: &str, playing: Option<bool>) {
-        let mut cluster = self.cluster.lock().unwrap_or_else(|e| e.into_inner());
-        cluster.active_device_id = device_id.to_string();
-        if let Some(playing) = playing {
-            let state = cluster.player_state.mut_or_insert_default();
-            state.is_playing = true;
-            state.is_paused = !playing;
-        }
+        self.cluster.send_modify(|cluster| {
+            cluster.active_device_id = device_id.to_string();
+            if let Some(playing) = playing {
+                let state = cluster.player_state.mut_or_insert_default();
+                state.is_playing = true;
+                state.is_paused = !playing;
+            }
+        });
     }
 }
 
@@ -793,7 +798,7 @@ mod tests {
     #[test]
     fn an_assumed_device_is_active_before_the_dealer_says_so() {
         let observer = Observer {
-            cluster: Mutex::new(Cluster::new()),
+            cluster: watch::channel(Cluster::new()).0,
         };
         observer.assume_active("phone", Some(false));
         let cluster = observer.cluster();
