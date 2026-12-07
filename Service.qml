@@ -2867,10 +2867,9 @@ Item {
       from: from,
       to: to
     }, function(ok, result, error) {
-      if (expected !== root.dataSerial) return
+      if (expected !== root.dataSerial || root.queueSnapshot !== snapshot) return
       root.queueMoving = false
-      if (ok && result && result.queue_snapshot
-          && root.queueSnapshot === snapshot && root.queueEditableDevice
+      if (ok && result && result.queue_snapshot && root.queueEditableDevice
           && root.queueMatchesPlayback) {
         root.queueSnapshot = Object.assign({}, snapshot, {
           queue_snapshot: result.queue_snapshot
@@ -4356,6 +4355,13 @@ Item {
   BackendClient {
     id: backendClient
     wanted: daemonManager.running && !daemonManager.usingFallbackRuntime
+    onConnectedChanged: {
+      if (connected || !root.queueMoving) return
+      root.queueSnapshot = null
+      root.queueMoving = false
+      root.fail("Playback disconnected. Check the refreshed queue order.")
+      root.loadQueue()
+    }
     onErrorCodeChanged: if (errorCode === "audio_key_unavailable")
       root.fail(errorMessage || "Spotify could not play this track on this computer")
   }
