@@ -1522,10 +1522,8 @@ Item {
     if (typingInField) return false
 
     if (shift && !ctrl && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
-        && currentTab === "queue" && cursorOn("page", "list") && pageLoader.item) {
-      pageLoader.item.nudge(key === Qt.Key_Up ? -1 : 1)
-      return true
-    }
+        && currentTab === "queue" && cursorOn("page", "list") && pageLoader.item
+        && pageLoader.item.nudge(key === Qt.Key_Up ? -1 : 1)) return true
 
     if (ctrl && !shift && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
         && service && service.volumeSupported) {
@@ -1650,6 +1648,7 @@ Item {
       { action: "Row actions", keys: "C" },
       { action: "Choose a row action", keys: "Arrow keys or Enter" },
       { action: "Move through lists", keys: "Arrow keys" },
+      { action: "Move the selected queued track", keys: "Shift+Up / Shift+Down" },
       { action: "Open the selected item", keys: "Enter" },
       { section: "PLAYBACK", action: "Play or pause", keys: "Space" },
       { action: "Previous track", keys: "Ctrl+Left" },
@@ -5779,23 +5778,29 @@ Item {
       id: queueRoot
       readonly property bool editable: root.service && root.service.canMoveQueue
         && root.queueFilter.trim() === ""
+      readonly property bool showMoveControls: root.service && root.service.queueEditableDevice
+        && root.queueFilter.trim() === "" && manuallyQueued.length > 1
       readonly property var manuallyQueued: root.service
         ? root.service.queue.filter(function(item) { return item.manuallyQueued }) : []
 
       function moveTrack(item, destination) {
-        if (!editable || !item || !destination) return
-        root.service.moveQueueItem(item, destination, function(position) {
+        if (!editable || !item || !destination) return false
+        var originalIndex = queueList.visibleItems.indexOf(item)
+        return root.service.moveQueueItem(item, destination, function(position) {
           if (root.currentTab !== "queue" || pageLoader.item !== queueRoot
               || root.queueFilter.trim() !== "") return
-          queueList.selectIndex(queueList.visibleItems.findIndex(function(entry) {
-            return entry.queuePosition === position
-          }))
+          var targetPosition = position === null ? item.queuePosition : position
+          var index = queueList.visibleItems.findIndex(function(entry) {
+            return entry.queuePosition === targetPosition
+          })
+          queueList.selectIndex(index >= 0 ? index
+            : Math.min(originalIndex, queueList.visibleItems.length - 1))
         })
       }
 
       function nudge(delta) {
         var index = queueList.listCurrentIndex
-        moveTrack(queueList.visibleItems[index], queueList.visibleItems[index + delta])
+        return moveTrack(queueList.visibleItems[index], queueList.visibleItems[index + delta])
       }
 
       function frontDestination(item) {
@@ -5822,7 +5827,7 @@ Item {
           Text {
             Layout.fillWidth: true
             Layout.leftMargin: Style.space(8)
-            text: queueRoot.editable && queueRoot.manuallyQueued.length > 1
+            text: queueRoot.showMoveControls
               ? "Drag or press Shift+↑/↓ to move" : ""
             color: root.muted
             font.family: root.fontFamily
@@ -5856,7 +5861,7 @@ Item {
           allowReorder: queueRoot.editable && queueRoot.manuallyQueued.length > 1
           reorderItemAllowed: function(item) { return item.manuallyQueued }
           dragScrollEnabled: false
-          showReorderHandles: queueRoot.manuallyQueued.length > 1
+          showReorderHandles: queueRoot.showMoveControls
           emptyMessage: root.queueFilter.trim() ? "No matching songs in the queue."
             : "Nothing is queued to play next."
           onSourceItemsChanged: cancelReorder()

@@ -226,7 +226,15 @@ Item {
     if (dragSourceIndex < 0) return
     dragSceneY = sceneY
     var target = reorderIndexAtSceneY(sceneY)
-    dragDestinationIndex = canReorderItem(target) ? target : -1
+    dragDestinationIndex = target
+    if (reorderItemAllowed) {
+      // Keep the drop target in the same contiguous group as the dragged row.
+      var destination = dragSourceIndex
+      var step = target < destination ? -1 : 1
+      while (destination !== target && canReorderItem(destination + step))
+        destination += step
+      dragDestinationIndex = destination
+    }
     if (!dragScrollEnabled) return
     var center = mediaList.mapToItem(null, mediaList.width / 2, 0)
     var point = mediaList.mapFromItem(null, center.x, sceneY)
@@ -439,7 +447,9 @@ Item {
         showPlaylist: root.showPlaylist
         showSave: root.showSave
         reorderEnabled: root.canReorderItem(index)
+        reserveReorderHandle: root.showReorderHandles
         showReorderHandle: root.showReorderHandles
+          && (!root.reorderItemAllowed || root.reorderItemAllowed(modelData))
         reorderDragging: root.dragSourceIndex === index
         reorderDropIndicator: root.dragDestinationIndex === index
           && root.dragSourceIndex !== index

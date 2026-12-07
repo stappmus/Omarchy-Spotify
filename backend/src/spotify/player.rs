@@ -360,6 +360,7 @@ pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
       "device_id": cluster.active_device_id,
       "queue_snapshot": queue_snapshot(state),
       "playback_id": state.playback_id,
+      "track_uri": state.track.uri,
       "queue_editable": queue_is_editable(&cluster),
     }))
 }

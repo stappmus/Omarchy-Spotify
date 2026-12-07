@@ -22,6 +22,7 @@ BorderSurface {
   property bool saved: false
   property bool browseOnActivate: false
   property bool reorderEnabled: false
+  property bool reserveReorderHandle: false
   property bool showReorderHandle: false
   property bool reorderDragging: false
   property bool artworkEnabled: true
@@ -187,7 +188,7 @@ BorderSurface {
     anchors.verticalCenter: parent.verticalCenter
     columns: 2
     spacing: Style.space(3)
-    visible: root.showReorderHandle && root.reorderEnabled
+    visible: root.showReorderHandle
 
     Repeater {
       model: 6
@@ -204,7 +205,7 @@ BorderSurface {
     id: contentRow
     anchors.fill: parent
     anchors.margins: Style.space(6)
-    anchors.leftMargin: Style.space(root.showReorderHandle ? 26 : 6)
+    anchors.leftMargin: Style.space(root.reserveReorderHandle ? 26 : 6)
     spacing: Style.space(9)
 
     BorderSurface {

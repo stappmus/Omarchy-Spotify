@@ -231,6 +231,7 @@ Item {
   property var lastAudibleVolumes: ({})
   readonly property string volumeDeviceKey: useRemotePlayback ? playbackDeviceKey(remoteDevice) : "local"
   onVolumeDeviceKeyChanged: {
+    scheduleQueueRefresh()
     clearPendingSliderVolume()
     volumeFlushQueued = false
     volumeFlushCooling = false
@@ -323,10 +324,13 @@ Item {
   property var queue: []
   property var queueSnapshot: null
   property bool queueMoving: false
-  readonly property bool canMoveQueue: spotifyApi.nativeSession !== null
+  readonly property bool queueEditableDevice: spotifyApi.nativeSession !== null
     && queueSnapshot !== null && queueSnapshot.queue_editable && !useRemotePlayback
     && localDeviceId !== "" && queueSnapshot.device_id === localDeviceId
-    && !queueLoading && !queueMoving
+  readonly property bool queueMatchesPlayback: queueSnapshot !== null
+    && (!currentUri || !currentUri.startsWith("spotify:") || queueSnapshot.track_uri === currentUri)
+  readonly property bool canMoveQueue: queueEditableDevice && queueMatchesPlayback
+    && !queueLoading && !queueMoving && !queueRefreshTimer.running
   property var devices: []
   property var apiDevices: []
   property string pendingDeviceLoadError: ""
@@ -428,7 +432,6 @@ Item {
   property bool savedShowsLoaded: false
   property bool savedEpisodesLoaded: false
   property bool savedAudiobooksLoaded: false
-  property bool queueLoaded: false
   property bool devicesLoaded: false
   property bool playlistsLoading: false
   property bool savedTracksLoading: false
@@ -1302,7 +1305,7 @@ Item {
       loadSavedTracks(false)
     else if (activeView === "playlists" && (force || !playlistsLoaded))
       loadPlaylists(false)
-    else if (activeView === "queue" && (force || !queueLoaded))
+    else if (activeView === "queue")
       loadQueue()
     else if (activeView === "devices") {
       loadDevices(null, undefined, true)
@@ -2785,6 +2788,33 @@ Item {
       })
   }
 
+  function scheduleQueueRefresh() {
+    if (activeView !== "queue" || !uiVisible || !accountConnected) return
+    queueRefreshTimer.recheck = true
+    queueRefreshTimer.restart()
+  }
+
+  Timer {
+    id: queueRefreshTimer
+    interval: 450
+    property bool recheck: false
+    onTriggered: {
+      if (root.activeView !== "queue" || !root.uiVisible) return
+      if (root.queueLoading || root.queueMoving) {
+        restart()
+        return
+      }
+      root.loadQueue(function() {
+        // MPRIS can report the new track before the Connect observer sees it.
+        if (queueRefreshTimer.recheck && !queueRefreshTimer.running
+            && root.queueEditableDevice && !root.queueMatchesPlayback) {
+          queueRefreshTimer.recheck = false
+          queueRefreshTimer.restart()
+        }
+      })
+    }
+  }
+
   function loadQueue(callback, serial) {
     if (queueLoading || queueMoving) {
       if (typeof callback === "function") callback()
@@ -2814,10 +2844,10 @@ Item {
             device_id: payload.device_id,
             queue_snapshot: payload.queue_snapshot,
             playback_id: payload.playback_id,
+            track_uri: String(payload.track_uri || ""),
             queue_editable: payload.queue_editable
           } : null
           root.queue = next
-          root.queueLoaded = true
         }
         if (typeof callback === "function") callback()
       })
@@ -2826,28 +2856,29 @@ Item {
   function moveQueueItem(item, destination, callback) {
     if (!canMoveQueue || !item || !destination || item === destination
         || !item.manuallyQueued || !destination.manuallyQueued
-        || queue.indexOf(item) < 0 || queue.indexOf(destination) < 0) return
+        || queue.indexOf(item) < 0 || queue.indexOf(destination) < 0) return false
     var expected = dataSerial
     var snapshot = queueSnapshot
     queueMoving = true
     spotifyApi.request("PUT", "/me/player/queue", null, {
       device_id: snapshot.device_id,
       queue_snapshot: snapshot.queue_snapshot,
-      playback_id: snapshot.playback_id,
       from: item.queuePosition,
       to: destination.queuePosition
     }, function(status, payload, error) {
       if (expected !== root.dataSerial) return
-      root.queueSnapshot = null
       root.queueMoving = false
       if (error) root.fail(error)
       root.loadQueue(function() {
-        if (error || expected !== root.dataSerial || !root.queueSnapshot
-            || root.queueSnapshot.device_id !== snapshot.device_id
-            || root.queueSnapshot.playback_id !== snapshot.playback_id) return
-        if (callback) callback(destination.queuePosition)
+        if (expected !== root.dataSerial || !callback) return
+        var confirmed = !error && root.queueSnapshot
+          && root.queueSnapshot.device_id === snapshot.device_id
+          && root.queueSnapshot.playback_id === snapshot.playback_id
+          && root.queueSnapshot.track_uri === snapshot.track_uri
+        callback(confirmed ? destination.queuePosition : null)
       })
     }, { priority: "interactive", retryRateLimit: false })
+    return true
   }
 
   SearchController {
@@ -3776,10 +3807,10 @@ Item {
     selectedPlaylist = null
     currentUserId = ""
     currentUserName = ""
+    queueRefreshTimer.stop()
     queue = []
     queueSnapshot = null
     queueMoving = false
-    queueLoaded = false
     devices = []
     apiDevices = []
     remotePlayback = null
@@ -3877,6 +3908,7 @@ Item {
     else sleepContextTimer.stop()
   }
   onCurrentUriChanged: {
+    scheduleQueueRefresh()
     if (sleepMode === "track" && sleepTrackUri && currentUri
         && currentUri !== sleepTrackUri) finishSleepTimer()
   }

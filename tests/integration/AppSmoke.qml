@@ -75,6 +75,7 @@ ShellRoot {
       if (spotifyService.searchQuery !== "") throw new Error("Search state did not clear")
       var removed = null
       var queueWrite = null
+      var rejectQueueMove = false
       var queuedTracks = [
         {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
           queue_position: 0, manually_queued: true},
@@ -96,8 +97,11 @@ ShellRoot {
             volumes.push([query.device_id, query.volume_percent])
             confirmations.push(done)
           } else if (path === "/me/player/queue" && method === "PUT") {
-            queueWrite = body
-            done(200, null, "")
+            if (rejectQueueMove) done(409, null, "The playback queue changed")
+            else {
+              queueWrite = body
+              done(200, null, "")
+            }
           } else if (path === "/me/player/queue") {
             done(200, {
               queue: queuedTracks,
@@ -144,6 +148,11 @@ ShellRoot {
           || queueWrite.queue_snapshot !== "first" || destination !== 0
           || spotifyService.queueSnapshot.queue_snapshot !== "second")
         throw new Error("Queue move lost the duplicate entry's position or the refreshed snapshot")
+      rejectQueueMove = true
+      spotifyService.moveQueueItem(spotifyService.queue[1], spotifyService.queue[0],
+        function(position) { destination = position })
+      if (destination !== null || !spotifyService.canMoveQueue)
+        throw new Error("A rejected move did not reload the queue and restore the cursor target")
       spotifyService.localDeviceId = "other"
       if (spotifyService.canMoveQueue)
         throw new Error("Queue remained editable after changing device")
