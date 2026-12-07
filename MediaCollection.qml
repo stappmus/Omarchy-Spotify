@@ -51,6 +51,7 @@ Item {
   property bool allowReorder: false
   property bool reorderBusy: false
   property var reorderItemAllowed: null
+  property bool dragScrollEnabled: true
   property int dragSourceIndex: -1
   property int dragDestinationIndex: -1
   property real dragSceneY: 0
@@ -225,6 +226,7 @@ Item {
     dragSceneY = sceneY
     var target = reorderIndexAtSceneY(sceneY)
     dragDestinationIndex = canReorderItem(target) ? target : -1
+    if (!dragScrollEnabled) return
     var center = mediaList.mapToItem(null, mediaList.width / 2, 0)
     var point = mediaList.mapFromItem(null, center.x, sceneY)
     var edge = Math.min(Style.space(48), mediaList.height / 3)
@@ -385,7 +387,8 @@ Item {
       spacing: Style.space(3)
       reuseItems: true
       cacheBuffer: Style.space(160)
-      interactive: root.dragSourceIndex < 0
+      interactive: !root.dragScrollEnabled || root.dragSourceIndex < 0
+      acceptedButtons: root.dragScrollEnabled ? Qt.LeftButton : Qt.NoButton
       activeFocusOnTab: false
       keyNavigationEnabled: false
       highlightFollowsCurrentItem: true
@@ -399,7 +402,10 @@ Item {
       FastScrollHandler {
         parent: mediaList
         flickable: mediaList
-        onScrolled: root.rememberView()
+        onScrolled: {
+          root.rememberView()
+          if (root.dragSourceIndex >= 0) root.updateReorder(root.dragSceneY)
+        }
       }
 
       Keys.onReturnPressed: function(event) {
