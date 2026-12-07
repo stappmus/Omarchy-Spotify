@@ -79,7 +79,8 @@ impl Observer {
                   },
                   update = updates.next() => match update {
                     Some(Ok(mut update)) => update.cluster.take(),
-                    Some(Err(_)) => break,
+                    // A malformed push leaves the subscription open.
+                    Some(Err(_)) => None,
                     None => break,
                   },
                 };
