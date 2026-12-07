@@ -76,6 +76,7 @@ ShellRoot {
       var removed = null
       var queueWrite = null
       var rejectQueueMove = false
+      var finishQueueMove = null
       var queuedTracks = [
         {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
           queue_position: 0, manually_queued: true},
@@ -100,7 +101,7 @@ ShellRoot {
             if (rejectQueueMove) done(409, null, "The playback queue changed")
             else {
               queueWrite = body
-              done(200, null, "")
+              finishQueueMove = done
             }
           } else if (path === "/me/player/queue") {
             done(200, {
@@ -144,6 +145,11 @@ ShellRoot {
       if (queueWrite) throw new Error("Playback context unexpectedly became movable")
       spotifyService.moveQueueItem(spotifyService.queue[1], spotifyService.queue[0],
         function(position) { destination = position })
+      if (!spotifyService.queueMoving || spotifyService.canMoveQueue
+          || !spotifyService.queueEditableDevice
+          || spotifyService.moveQueueItem(spotifyService.queue[0], spotifyService.queue[1]))
+        throw new Error("The in-flight move blocked the controls incorrectly")
+      finishQueueMove(200, null, "")
       if (!queueWrite || queueWrite.from !== 2 || queueWrite.to !== 0
           || queueWrite.queue_snapshot !== "first" || destination !== 0
           || spotifyService.queueSnapshot.queue_snapshot !== "second")

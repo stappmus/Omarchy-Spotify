@@ -503,24 +503,26 @@ pub async fn move_queue_entry(
                 || state.track.uid != cluster.player_state.track.uid
                 || state.track.uri != cluster.player_state.track.uri
             {
-                return Err(stale_queue());
+                return Err(unconfirmed_queue_move(StatusCode::CONFLICT));
             }
             if queue_snapshot(state) != change.queue_snapshot {
                 if queue_order_matches(&state.next_tracks, &next) {
                     return Ok(Value::Null);
                 }
-                return Err(stale_queue());
+                return Err(unconfirmed_queue_move(StatusCode::CONFLICT));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
-    confirmed.unwrap_or_else(|_| {
-        Err(api_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Spotify did not confirm the new queue order. Refresh the queue before trying again.",
-        ))
-    })
+    confirmed.unwrap_or_else(|_| Err(unconfirmed_queue_move(StatusCode::GATEWAY_TIMEOUT)))
+}
+
+fn unconfirmed_queue_move(status: StatusCode) -> anyhow::Error {
+    api_error(
+        status,
+        "Spotify did not confirm the move. Check the refreshed queue order.",
+    )
 }
 
 /// A device that refuses a command answers 403, which the Web API words as a

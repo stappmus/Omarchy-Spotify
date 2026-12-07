@@ -244,9 +244,13 @@ Item {
       : (point.y > mediaList.height - edge ? 1 : 0)
   }
 
-  function canReorderItem(index) {
-    return canReorder && index >= 0 && index < visibleItems.length
+  function isReorderableRow(index) {
+    return index >= 0 && index < visibleItems.length
       && (!reorderItemAllowed || reorderItemAllowed(visibleItems[index]))
+  }
+
+  function canReorderItem(index) {
+    return canReorder && isReorderableRow(index)
   }
 
   function beginReorder(index, sceneY) {
@@ -468,10 +472,10 @@ Item {
           trailingHint: reorderShortcuts.length
             ? "Shift + " + reorderShortcuts.map(Api.shortcutKeycap).join(" / ") : ""
           readonly property var reorderShortcuts: {
-            if (!selected || !root.showReorderShortcutHints || !root.canReorderItem(index)) return []
+            if (!selected || !root.showReorderShortcutHints || !root.isReorderableRow(index)) return []
             var keys = []
-            if (root.canReorderItem(index - 1)) keys.push("Shift+Up")
-            if (root.canReorderItem(index + 1)) keys.push("Shift+Down")
+            if (root.isReorderableRow(index - 1)) keys.push("Shift+Up")
+            if (root.isReorderableRow(index + 1)) keys.push("Shift+Down")
             return keys
           }
           readonly property string hint: {

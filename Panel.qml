@@ -5867,7 +5867,7 @@ Item {
           reorderItemAllowed: function(item) { return item.manuallyQueued }
           dragScrollEnabled: false
           showReorderHandles: queueRoot.showMoveControls
-          showReorderShortcutHints: true
+          showReorderShortcutHints: queueRoot.showMoveControls
           emptyMessage: root.queueFilter.trim() ? "No matching songs in the queue."
             : "Nothing is queued to play next."
           onSourceItemsChanged: cancelReorder()
