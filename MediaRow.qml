@@ -22,6 +22,8 @@ BorderSurface {
   property bool saved: false
   property bool browseOnActivate: false
   property bool reorderEnabled: false
+  property bool reserveReorderHandle: false
+  property bool showReorderHandle: false
   property bool reorderDragging: false
   property bool artworkEnabled: true
   property int reorderDropIndicator: 0
@@ -181,10 +183,29 @@ BorderSurface {
     }
   }
 
+  Grid {
+    x: Style.space(9)
+    anchors.verticalCenter: parent.verticalCenter
+    columns: 2
+    spacing: Style.space(3)
+    visible: root.showReorderHandle
+
+    Repeater {
+      model: 6
+      Rectangle {
+        width: Style.space(2)
+        height: width
+        radius: width / 2
+        color: root.muted
+      }
+    }
+  }
+
   Row {
     id: contentRow
     anchors.fill: parent
     anchors.margins: Style.space(6)
+    anchors.leftMargin: Style.space(root.reserveReorderHandle ? 26 : 6)
     spacing: Style.space(9)
 
     BorderSurface {

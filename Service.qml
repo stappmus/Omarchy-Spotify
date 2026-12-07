@@ -231,6 +231,7 @@ Item {
   property var lastAudibleVolumes: ({})
   readonly property string volumeDeviceKey: useRemotePlayback ? playbackDeviceKey(remoteDevice) : "local"
   onVolumeDeviceKeyChanged: {
+    scheduleQueueRefresh()
     clearPendingSliderVolume()
     volumeFlushQueued = false
     volumeFlushCooling = false
@@ -321,6 +322,15 @@ Item {
     selectedPlaylist, playlistItems.length, playlistItemsError,
     playlistItemsStatus, currentUserId)
   property var queue: []
+  property var queueSnapshot: null
+  property bool queueMoving: false
+  readonly property bool queueEditableDevice: backendClient.ready && backendClient.lastState
+    && backendClient.lastState.queue_move_supported === true && queueSnapshot !== null && queueSnapshot.queue_editable && !useRemotePlayback
+    && localDeviceId !== "" && queueSnapshot.device_id === localDeviceId
+  readonly property bool queueMatchesPlayback: queueSnapshot !== null
+    && (!currentUri || !currentUri.startsWith("spotify:") || queueSnapshot.track_uri === currentUri)
+  readonly property bool canMoveQueue: queueEditableDevice && queueMatchesPlayback
+    && !queueLoading && !queueMoving && !queueRefreshTimer.running
   property var devices: []
   property var apiDevices: []
   property string pendingDeviceLoadError: ""
@@ -422,7 +432,6 @@ Item {
   property bool savedShowsLoaded: false
   property bool savedEpisodesLoaded: false
   property bool savedAudiobooksLoaded: false
-  property bool queueLoaded: false
   property bool devicesLoaded: false
   property bool playlistsLoading: false
   property bool savedTracksLoading: false
@@ -1296,7 +1305,7 @@ Item {
       loadSavedTracks(false)
     else if (activeView === "playlists" && (force || !playlistsLoaded))
       loadPlaylists(false)
-    else if (activeView === "queue" && (force || !queueLoaded))
+    else if (activeView === "queue")
       loadQueue()
     else if (activeView === "devices") {
       loadDevices(null, undefined, true)
@@ -2779,8 +2788,35 @@ Item {
       })
   }
 
+  function scheduleQueueRefresh() {
+    if (activeView !== "queue" || !uiVisible || !accountConnected) return
+    queueRefreshTimer.recheck = true
+    queueRefreshTimer.restart()
+  }
+
+  Timer {
+    id: queueRefreshTimer
+    interval: 450
+    property bool recheck: false
+    onTriggered: {
+      if (root.activeView !== "queue" || !root.uiVisible) return
+      if (root.queueLoading || root.queueMoving) {
+        restart()
+        return
+      }
+      root.loadQueue(function() {
+        // MPRIS can report the new track before the Connect observer sees it.
+        if (queueRefreshTimer.recheck && !queueRefreshTimer.running
+            && root.queueEditableDevice && !root.queueMatchesPlayback) {
+          queueRefreshTimer.recheck = false
+          queueRefreshTimer.restart()
+        }
+      })
+    }
+  }
+
   function loadQueue(callback, serial) {
-    if (queueLoading) {
+    if (queueLoading || queueMoving) {
       if (typeof callback === "function") callback()
       return
     }
@@ -2790,19 +2826,64 @@ Item {
       function(status, payload, error) {
         if (expected !== root.dataSerial) return
         root.queueLoading = false
-        if (error) root.fail(error)
-        else {
+        if (error) {
+          root.queueSnapshot = null
+          root.fail(error)
+        } else {
           var source = payload && Array.isArray(payload.queue) ? payload.queue : []
           var next = []
           for (var i = 0; i < source.length && next.length < 100; i++) {
             var track = Api.normalizeTrack(source[i], 96)
-            if (track) next.push(track)
+            if (track) {
+              track.queuePosition = source[i].queue_position
+              track.manuallyQueued = source[i].manually_queued === true
+              next.push(track)
+            }
           }
+          root.queueSnapshot = payload && payload.queue_snapshot ? {
+            device_id: payload.device_id,
+            queue_snapshot: payload.queue_snapshot,
+            playback_id: payload.playback_id,
+            track_uri: String(payload.track_uri || ""),
+            queue_editable: payload.queue_editable
+          } : null
           root.queue = next
-          root.queueLoaded = true
         }
         if (typeof callback === "function") callback()
       })
+  }
+
+  function moveQueueItem(item, destination, callback) {
+    if (!canMoveQueue || !item || !destination || item === destination
+        || !item.manuallyQueued || !destination.manuallyQueued
+        || queue.indexOf(item) < 0 || queue.indexOf(destination) < 0) return false
+    var expected = dataSerial
+    var snapshot = queueSnapshot
+    var from = item.queuePosition
+    var to = destination.queuePosition
+    queueMoving = true
+    backendClient.sendCommand("move_queue_entry", {
+      queue_snapshot: snapshot.queue_snapshot,
+      from: from,
+      to: to
+    }, function(ok, result, error) {
+      if (expected !== root.dataSerial || root.queueSnapshot !== snapshot) return
+      root.queueMoving = false
+      if (ok && result && result.queue_snapshot && root.queueEditableDevice
+          && root.queueMatchesPlayback) {
+        root.queueSnapshot = Object.assign({}, snapshot, {
+          queue_snapshot: result.queue_snapshot
+        })
+        root.queue = Api.reorderedQueueRows(root.queue, from, to)
+        if (callback) callback(to)
+        return
+      }
+      if (!ok) root.fail(error || "Could not move the queued track")
+      root.loadQueue(function() {
+        if (expected === root.dataSerial && callback) callback(null)
+      })
+    })
+    return true
   }
 
   SearchController {
@@ -3731,8 +3812,10 @@ Item {
     selectedPlaylist = null
     currentUserId = ""
     currentUserName = ""
+    queueRefreshTimer.stop()
     queue = []
-    queueLoaded = false
+    queueSnapshot = null
+    queueMoving = false
     devices = []
     apiDevices = []
     remotePlayback = null
@@ -3830,6 +3913,7 @@ Item {
     else sleepContextTimer.stop()
   }
   onCurrentUriChanged: {
+    scheduleQueueRefresh()
     if (sleepMode === "track" && sleepTrackUri && currentUri
         && currentUri !== sleepTrackUri) finishSleepTimer()
   }
@@ -4271,6 +4355,13 @@ Item {
   BackendClient {
     id: backendClient
     wanted: daemonManager.running && !daemonManager.usingFallbackRuntime
+    onConnectedChanged: {
+      if (connected || !root.queueMoving) return
+      root.queueSnapshot = null
+      root.queueMoving = false
+      root.fail("Playback disconnected. Check the refreshed queue order.")
+      root.loadQueue()
+    }
     onErrorCodeChanged: if (errorCode === "audio_key_unavailable")
       root.fail(errorMessage || "Spotify could not play this track on this computer")
   }

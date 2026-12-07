@@ -52,6 +52,11 @@ pub enum Command {
     AddToQueue {
         uri: String,
     },
+    MoveQueueEntry {
+        queue_snapshot: String,
+        from: usize,
+        to: usize,
+    },
 }
 
 const fn default_true() -> bool {
@@ -107,6 +112,7 @@ pub struct BackendState {
     pub session_connected: bool,
     pub username: String,
     pub active_client: String,
+    pub queue_move_supported: bool,
     pub playback: PlaybackStatus,
     pub track: Option<Track>,
     pub position_ms: u32,
@@ -131,6 +137,7 @@ impl Default for BackendState {
             session_connected: false,
             username: String::new(),
             active_client: String::new(),
+            queue_move_supported: true,
             playback: PlaybackStatus::Stopped,
             track: None,
             position_ms: 0,

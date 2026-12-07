@@ -286,6 +286,19 @@ TestCase {
     compare(Api.nextRateLimitedUntil(1000, "120", 4000), 121400)
   }
 
+  function test_reorderedQueueRows_preserves_duplicate_occurrences_and_raw_positions() {
+    var rows = [
+      {name: "first", uri: "spotify:track:same", queuePosition: 0},
+      {name: "second", uri: "spotify:track:same", queuePosition: 2},
+      {name: "context", uri: "spotify:track:next", queuePosition: 3}
+    ]
+    var next = Api.reorderedQueueRows(rows, 2, 0)
+    compare(next.map(function(row) { return row.name }), ["second", "first", "context"])
+    compare(next.map(function(row) { return row.queuePosition }), [0, 1, 3])
+    compare(next[2], rows[2])
+    compare(rows[1].queuePosition, 2)
+  }
+
   function test_apiRequestQueue_ordersMutationsAndSkipsAborted() {
     compare(Api.API_MAX_IN_FLIGHT, 2)
     compare(Api.API_MAX_RATE_LIMIT_RETRIES, 4)

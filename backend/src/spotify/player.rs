@@ -8,6 +8,7 @@ use super::router::{api_error, query_value, upstream_error};
 use super::session::SpotifySession;
 use anyhow::anyhow;
 use futures::StreamExt;
+use librespot_connect::playback_queue_snapshot;
 use librespot_core::dealer::protocol::{Message, TransferOptions};
 use librespot_core::session::Session;
 use librespot_core::spclient::TransferRequest;
@@ -17,6 +18,7 @@ use librespot_protocol::connect::{
     PutStateRequest,
 };
 use librespot_protocol::devices::DeviceType;
+use librespot_protocol::player::ProvidedTrack;
 use protobuf::{EnumOrUnknown, Message as _, MessageField};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -301,35 +303,57 @@ pub async fn devices(session: &SpotifySession) -> anyhow::Result<Value> {
     Ok(json!({ "devices": devices }))
 }
 
+fn queue_is_editable(cluster: &Cluster) -> bool {
+    !cluster.active_device_id.is_empty()
+        && !cluster.player_state.queue_revision.is_empty()
+        && cluster
+            .player_state
+            .restrictions
+            .disallow_set_queue_reasons
+            .is_empty()
+}
+
 pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
     let cluster = observer(session).await?.cluster();
     let state = &cluster.player_state;
-    let uris: Vec<String> = state
+    let entries: Vec<_> = state
         .next_tracks
         .iter()
-        .map(|track| track.uri.clone())
-        .filter(|uri| uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
+        .enumerate()
+        .filter(|(_, track)| {
+            track.uri.starts_with("spotify:track:") || track.uri.starts_with("spotify:episode:")
+        })
         .take(QUEUE_LENGTH)
         .collect();
     Ok(json!({
       "currently_playing": playable(session, &state.track.uri).await?,
-      "queue": playables(session, &uris).await?,
+      "queue": queue_playables(session, &entries).await?,
+      "device_id": cluster.active_device_id,
+      "queue_snapshot": playback_queue_snapshot(state),
+      "playback_id": state.playback_id,
+      "track_uri": state.track.uri,
+      "queue_editable": queue_is_editable(&cluster),
     }))
 }
 
-/// The tracks and episodes of `uris` in order, one batched lookup per kind.
-async fn playables(session: &SpotifySession, uris: &[String]) -> anyhow::Result<Vec<Value>> {
-    let (tracks, episodes): (Vec<String>, Vec<String>) = uris
+/// Join metadata back onto queue positions, including repeated URIs and gaps.
+async fn queue_playables(
+    session: &SpotifySession,
+    entries: &[(usize, &ProvidedTrack)],
+) -> anyhow::Result<Vec<Value>> {
+    let (tracks, episodes): (Vec<&str>, Vec<&str>) = entries
         .iter()
-        .cloned()
+        .map(|(_, entry)| entry.uri.as_str())
         .partition(|uri| uri.starts_with("spotify:track:"));
-    let mut found: HashMap<&str, Value> = HashMap::new();
+    let tracks: Vec<String> = tracks.into_iter().map(str::to_owned).collect();
+    let episodes: Vec<String> = episodes.into_iter().map(str::to_owned).collect();
+    let mut found = HashMap::new();
     for (uri, track) in tracks
         .iter()
         .zip(get_many::<Track>(session, &tracks).await?)
     {
         if let Some(track) = track {
-            found.insert(uri, json::track_full(&track));
+            found.insert(uri.as_str(), json::track_full(&track));
         }
     }
     for (uri, episode) in episodes
@@ -337,12 +361,17 @@ async fn playables(session: &SpotifySession, uris: &[String]) -> anyhow::Result<
         .zip(get_many::<Episode>(session, &episodes).await?)
     {
         if let Some(episode) = episode {
-            found.insert(uri, json::episode_full(&episode));
+            found.insert(uri.as_str(), json::episode_full(&episode));
         }
     }
-    Ok(uris
+    Ok(entries
         .iter()
-        .filter_map(|uri| found.get(uri.as_str()).cloned())
+        .filter_map(|(position, entry)| {
+            let mut item = found.get(entry.uri.as_str())?.clone();
+            item["queue_position"] = json!(position);
+            item["manually_queued"] = json!(entry.provider == "queue");
+            Some(item)
+        })
         .collect())
 }
 

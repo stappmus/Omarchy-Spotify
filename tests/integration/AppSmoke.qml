@@ -74,6 +74,14 @@ ShellRoot {
       spotifyService.clearSearch()
       if (spotifyService.searchQuery !== "") throw new Error("Search state did not clear")
       var removed = null
+      var queuedTracks = [
+        {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
+          queue_position: 0, manually_queued: true},
+        {type: "track", id: "song", name: "Song", uri: "spotify:track:song",
+          queue_position: 2, manually_queued: true},
+        {type: "track", id: "next", name: "Continuation", uri: "spotify:track:next",
+          queue_position: 3, manually_queued: false}
+      ]
       var volumes = []
       var confirmations = []
       spotifyService.api.nativeSession = {
@@ -86,6 +94,14 @@ ShellRoot {
           } else if (path === "/me/player/volume") {
             volumes.push([query.device_id, query.volume_percent])
             confirmations.push(done)
+          } else if (path === "/me/player/queue") {
+            done(200, {
+              queue: queuedTracks,
+              device_id: "local123",
+              playback_id: "playing",
+              queue_snapshot: "first",
+              queue_editable: true
+            }, "")
           } else if (path === base)
             done(200, {type: "playlist", id: "test", name: "Playlist", collaborative: true, items: {total: 3}}, "")
           else if (path === base + "/items?limit=50")
@@ -110,6 +126,17 @@ ShellRoot {
       if (!removed || removed.snapshot_id !== "revision"
           || JSON.stringify(removed.items) !== JSON.stringify([{uri: "spotify:track:song", positions: [2]}]))
         throw new Error("Removing a duplicate lost its position or revision")
+
+      spotifyService.localDeviceId = "local123"
+      spotifyService.loadQueue()
+      if (spotifyService.queue.length !== 3
+          || spotifyService.queue[1].queuePosition !== 2
+          || !spotifyService.queue[1].manuallyQueued
+          || spotifyService.queue[2].manuallyQueued)
+        throw new Error("Queue loading lost entry positions or queue membership")
+      if (spotifyService.canMoveQueue
+          || spotifyService.moveQueueItem(spotifyService.queue[1], spotifyService.queue[0]))
+        throw new Error("The queue was editable without a compatible local receiver")
 
       function selectSpeaker(id, percent) {
         spotifyService.remotePlayback = {device: {id: id, name: "Speaker", active: true,

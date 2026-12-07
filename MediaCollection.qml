@@ -50,6 +50,10 @@ Item {
   readonly property int listCount: mediaList.count
   property bool allowReorder: false
   property bool reorderBusy: false
+  property var reorderItemAllowed: null
+  property bool dragScrollEnabled: true
+  property bool showReorderHandles: false
+  property bool showReorderShortcutHints: false
   property int dragSourceIndex: -1
   property int dragDestinationIndex: -1
   property real dragSceneY: 0
@@ -141,6 +145,10 @@ Item {
     }
   }
 
+  function selectIndex(index) {
+    if (index >= 0 && index < mediaList.count) mediaList.currentIndex = index
+  }
+
   function activateCurrent() {
     if (mediaList.currentItem) mediaList.currentItem.triggerPrimary()
   }
@@ -218,7 +226,17 @@ Item {
   function updateReorder(sceneY) {
     if (dragSourceIndex < 0) return
     dragSceneY = sceneY
-    dragDestinationIndex = reorderIndexAtSceneY(sceneY)
+    var target = reorderIndexAtSceneY(sceneY)
+    dragDestinationIndex = target
+    if (reorderItemAllowed) {
+      // Keep the drop target in the same contiguous group as the dragged row.
+      var destination = dragSourceIndex
+      var step = target < destination ? -1 : 1
+      while (destination !== target && canReorderItem(destination + step))
+        destination += step
+      dragDestinationIndex = destination
+    }
+    if (!dragScrollEnabled) return
     var center = mediaList.mapToItem(null, mediaList.width / 2, 0)
     var point = mediaList.mapFromItem(null, center.x, sceneY)
     var edge = Math.min(Style.space(48), mediaList.height / 3)
@@ -226,8 +244,17 @@ Item {
       : (point.y > mediaList.height - edge ? 1 : 0)
   }
 
+  function isReorderableRow(index) {
+    return index >= 0 && index < visibleItems.length
+      && (!reorderItemAllowed || reorderItemAllowed(visibleItems[index]))
+  }
+
+  function canReorderItem(index) {
+    return canReorder && isReorderableRow(index)
+  }
+
   function beginReorder(index, sceneY) {
-    if (!canReorder || index < 0 || index >= visibleItems.length) return
+    if (!canReorderItem(index)) return
     mediaList.cancelFlick()
     dragSourceIndex = index
     dragDestinationIndex = index
@@ -374,7 +401,8 @@ Item {
       spacing: Style.space(3)
       reuseItems: true
       cacheBuffer: Style.space(160)
-      interactive: root.dragSourceIndex < 0
+      interactive: !root.dragScrollEnabled || root.dragSourceIndex < 0
+      acceptedButtons: root.dragScrollEnabled ? Qt.LeftButton : Qt.NoButton
       activeFocusOnTab: false
       keyNavigationEnabled: false
       highlightFollowsCurrentItem: true
@@ -388,7 +416,10 @@ Item {
       FastScrollHandler {
         parent: mediaList
         flickable: mediaList
-        onScrolled: root.rememberView()
+        onScrolled: {
+          root.rememberView()
+          if (root.dragSourceIndex >= 0) root.updateReorder(root.dragSceneY)
+        }
       }
 
       Keys.onReturnPressed: function(event) {
@@ -420,7 +451,10 @@ Item {
         showQueue: root.showQueue
         showPlaylist: root.showPlaylist
         showSave: root.showSave
-        reorderEnabled: root.canReorder
+        reorderEnabled: root.canReorderItem(index)
+        reserveReorderHandle: root.showReorderHandles
+        showReorderHandle: root.showReorderHandles
+          && (!root.reorderItemAllowed || root.reorderItemAllowed(modelData))
         reorderDragging: root.dragSourceIndex === index
         reorderDropIndicator: root.dragDestinationIndex === index
           && root.dragSourceIndex !== index
@@ -433,7 +467,17 @@ Item {
           altHeld: root.keyboardAltHeld
           sequences: selected ? ["C"] : []
           active: root.keyboardHintsActive && (hint !== "" || selected)
+          separator: reorderShortcuts.length ? "   " : " "
           navHint: hint
+          trailingHint: reorderShortcuts.length
+            ? "Shift + " + reorderShortcuts.map(Api.shortcutKeycap).join(" / ") : ""
+          readonly property var reorderShortcuts: {
+            if (!selected || !root.showReorderShortcutHints || !root.isReorderableRow(index)) return []
+            var keys = []
+            if (root.isReorderableRow(index - 1)) keys.push("Shift+Up")
+            if (root.isReorderableRow(index + 1)) keys.push("Shift+Down")
+            return keys
+          }
           readonly property string hint: {
             mediaList.currentIndex
             mediaList.count

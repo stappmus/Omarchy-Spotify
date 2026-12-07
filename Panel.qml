@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import Quickshell
 import qs.Commons
 import qs.Commons as Theme
@@ -68,6 +69,7 @@ Item {
   property bool draftShowLyrics: true
   property bool shortcutModeLatched: false
   property int heldModifierFlags: 0
+  property bool shiftKeyDown: false
   property bool panelCursorActive: false
   property string panelCursorRegion: "footer"
   property string panelCursorAction: "play"
@@ -679,6 +681,7 @@ Item {
   function clearShortcutMode() {
     shortcutModeLatched = false
     heldModifierFlags = 0
+    shiftKeyDown = false
     panelCursorActive = false
   }
 
@@ -702,7 +705,9 @@ Item {
 
   function noteHeldModifiers(event, pressed) {
     if (!event) return
-    heldModifierFlags = Api.shortcutModifierFlagsAfterEvent(event.modifiers,
+    if (event.key === Qt.Key_Shift && !event.isAutoRepeat) shiftKeyDown = pressed
+    var modifiers = event.modifiers | (shiftKeyDown ? Qt.ShiftModifier : 0)
+    heldModifierFlags = Api.shortcutModifierFlagsAfterEvent(modifiers,
       pressed, heldModifierFlags, hintModifierFlag(event.key))
   }
 
@@ -1496,6 +1501,7 @@ Item {
     if (!event) return false
     var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
     var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+      || (currentTab === "queue" && shiftKeyDown)
     var alt = (event.modifiers & Qt.AltModifier) !== 0
     var key = event.key
     var text = String(event.text || "").toLowerCase()
@@ -1519,6 +1525,15 @@ Item {
     }
 
     if (typingInField) return false
+
+    if (shift && !ctrl && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
+        && !(event.modifiers & Qt.MetaModifier)
+        && currentTab === "queue" && !showingUniversalSearch && !shortcutsBlocked
+        && pageLoader.item && pageLoader.item.editable) {
+      setPanelCursor("page", "list")
+      pageLoader.item.nudge(key === Qt.Key_Up ? -1 : 1)
+      return true
+    }
 
     if (ctrl && !shift && !alt && (key === Qt.Key_Up || key === Qt.Key_Down)
         && service && service.volumeSupported) {
@@ -1643,6 +1658,7 @@ Item {
       { action: "Row actions", keys: "C" },
       { action: "Choose a row action", keys: "Arrow keys or Enter" },
       { action: "Move through lists", keys: "Arrow keys" },
+      { action: "Move the selected queued track", keys: "Shift+Up / Shift+Down" },
       { action: "Open the selected item", keys: "Enter" },
       { section: "PLAYBACK", action: "Play or pause", keys: "Space" },
       { action: "Previous track", keys: "Ctrl+Left" },
@@ -1902,7 +1918,9 @@ Item {
         service.search(searchText, searchType)
     }
     Qt.callLater(function() {
-      focusScope.forceActiveFocus()
+      if (root.currentTab === "queue" && !root.showingUniversalSearch)
+        root.setPanelCursor("page", "list")
+      else focusScope.forceActiveFocus()
     })
   }
 
@@ -1956,6 +1974,7 @@ Item {
     if (service) {
       service.openView(tab, false)
       if (tab === "playlists") restorePlaylistSelection()
+      if (tab === "queue") setPanelCursor("page", "list")
       if (enteringSearch && Api.searchNeedsLoad(searchText,
           service.searchResultQuery, service.searchLoadedTypes[searchType]))
         service.search(searchText, searchType)
@@ -2662,6 +2681,21 @@ Item {
       }
 
       ContextMenuButton {
+        contextAction: "ctx-queue-front"
+        visible: root.currentTab === "queue" && root.contextItem
+          && root.contextItem.manuallyQueued && pageLoader.item && pageLoader.item.editable
+        text: "Move to front"
+        iconText: "󰁝"
+        enabled: visible && !!pageLoader.item.frontDestination(root.contextItem)
+        onClicked: {
+          var page = pageLoader.item
+          var item = root.contextItem
+          mediaContextMenu.close()
+          page.moveTrack(item, page.frontDestination(item))
+        }
+      }
+
+      ContextMenuButton {
         contextAction: "ctx-move-up"
         visible: root.contextPlaylist && root.service
           && root.service.playlistEditable(root.contextPlaylist)
@@ -3052,6 +3086,7 @@ Item {
       Keys.priority: Keys.BeforeItem
       onActiveFocusChanged: if (!activeFocus) {
         root.heldModifierFlags = 0
+        root.shiftKeyDown = false
         root.shortcutModeLatched = false
       }
       Keys.onShortcutOverride: function(event) {
@@ -5755,14 +5790,44 @@ Item {
 
     Item {
       id: queueRoot
-      readonly property var visibleItems: Api.filteredSorted(
-        root.service ? root.service.queue : [], root.queueFilter, "default")
+      readonly property bool editable: root.service && root.service.canMoveQueue
+        && root.queueFilter.trim() === ""
+      readonly property bool showMoveControls: root.service && root.service.queueEditableDevice
+        && root.queueFilter.trim() === "" && manuallyQueued.length > 1
+      readonly property var manuallyQueued: root.service
+        ? root.service.queue.filter(function(item) { return item.manuallyQueued }) : []
+
+      function moveTrack(item, destination) {
+        if (!editable || !item || !destination) return false
+        var originalIndex = queueList.visibleItems.indexOf(item)
+        return root.service.moveQueueItem(item, destination, function(position) {
+          if (root.currentTab !== "queue" || pageLoader.item !== queueRoot
+              || root.queueFilter.trim() !== "") return
+          var targetPosition = position === null ? item.queuePosition : position
+          var index = queueList.visibleItems.findIndex(function(entry) {
+            return entry.queuePosition === targetPosition
+          })
+          queueList.selectIndex(index >= 0 ? index
+            : Math.min(originalIndex, queueList.visibleItems.length - 1))
+        })
+      }
+
+      function nudge(delta) {
+        var index = queueList.listCurrentIndex
+        return moveTrack(queueList.visibleItems[index], queueList.visibleItems[index + delta])
+      }
+
+      function frontDestination(item) {
+        if (manuallyQueued.length < 2 || manuallyQueued.indexOf(item) <= 0) return null
+        return manuallyQueued[0]
+      }
 
       Column {
         anchors.fill: parent
         spacing: Style.space(8)
 
-        Row {
+        RowLayout {
+          id: queueHeader
           width: parent.width
 
           Text {
@@ -5773,106 +5838,48 @@ Item {
             font.bold: true
           }
 
-          Item { width: Math.max(0, parent.width - queueRefresh.width - Style.space(80)); height: 1 }
+          Item { Layout.fillWidth: true }
 
           Button {
-            id: queueRefresh
-            text: root.service && root.service.queueLoading ? "Loading…" : "Refresh"
+            text: root.service && root.service.queueMoving ? "Moving…"
+              : root.service && root.service.queueLoading ? "Loading…" : "Refresh"
             iconText: "󰑐"
             foreground: root.foreground
-            enabled: root.service && !root.service.queueLoading
+            enabled: root.service && !root.service.queueLoading && !root.service.queueMoving
             onClicked: root.service.loadQueue()
           }
         }
 
-        ListView {
+        MediaCollection {
           id: queueList
-          objectName: "page-list"
           width: parent.width
-          height: Math.max(60, parent.height - Style.space(44))
-          model: queueRoot.visibleItems
-          clip: true
-          spacing: Style.space(3)
-          reuseItems: true
-          cacheBuffer: Style.space(140)
-          keyNavigationEnabled: false
-          highlightFollowsCurrentItem: true
-          activeFocusOnTab: false
-          ScrollBar.vertical: ScrollBar { }
-          Keys.onReturnPressed: function(event) {
-            if (!root.cursorOn("page", "list")) {
-              event.accepted = false
-              return
-            }
-            if (currentItem) currentItem.triggerPrimary()
-            event.accepted = true
+          height: Math.max(0, parent.height - queueHeader.height - parent.spacing)
+          service: root.service
+          sourceItems: root.service ? root.service.queue : []
+          filterText: root.queueFilter
+          showFilter: false
+          showSort: false
+          showQueue: false
+          showSave: true
+          browseContexts: false
+          loading: root.service && root.service.queueLoading && sourceItems.length === 0
+          allowReorder: queueRoot.editable && queueRoot.manuallyQueued.length > 1
+          reorderItemAllowed: function(item) { return item.manuallyQueued }
+          dragScrollEnabled: false
+          showReorderHandles: queueRoot.showMoveControls
+          showReorderShortcutHints: queueRoot.showMoveControls
+          emptyMessage: root.queueFilter.trim() ? "No matching songs in the queue."
+            : "Nothing is queued to play next."
+          onSourceItemsChanged: cancelReorder()
+          onActivated: function(item, items, uri) { root.activateMedia(item, items, uri) }
+          onOpened: function(item) { root.openItem(item) }
+          onPlaylistRequested: function(item) { root.openPlaylistPicker(item) }
+          onSaveToggled: function(item) { if (root.service) root.service.toggleSaved(item) }
+          onContextRequested: function(item, x, y, index, items, uri, playbackUri) {
+            root.openMediaContext(item, x, y, items, uri, index, playbackUri)
           }
-          Keys.onEnterPressed: function(event) {
-            if (!root.cursorOn("page", "list")) {
-              event.accepted = false
-              return
-            }
-            if (currentItem) currentItem.triggerPrimary()
-            event.accepted = true
-          }
-
-          FastScrollHandler { parent: queueList; flickable: queueList }
-
-          Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.topMargin: Style.space(16)
-            width: Math.max(80, parent.width - Style.space(24))
-            visible: queueList.count === 0
-            text: root.service && root.service.queueLoading
-              ? "Loading the queue…"
-              : (root.queueFilter.trim()
-                ? "No matching songs in the queue."
-                : "Nothing is queued to play next.")
-            color: root.muted
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-          }
-
-          delegate: MediaRow {
-            required property var modelData
-            required property int index
-            itemData: modelData
-            foreground: root.foreground
-            accent: root.accent
-            fontFamily: root.fontFamily
-            selected: ListView.isCurrentItem
-              && root.cursorOn("page", "list")
-            showQueue: false
-            showSave: true
-            artworkEnabled: !root.service || root.service.artworkEnabled
-            saved: root.service && root.service.isSaved(modelData)
-            onActivated: function(item) {
-              root.activateMedia(item, queueRoot.visibleItems, "")
-            }
-            onArtistRequested: function(item) { root.openItem(item) }
-            onAlbumRequested: function(item) { root.openItem(item) }
-            onOpenRequested: function(item) { root.openItem(item) }
-            onPlaylistRequested: function(item) { root.openPlaylistPicker(item) }
-            onSaveRequested: function(item) { if (root.service) root.service.toggleSaved(item) }
-            onContextRequested: function(item, sceneX, sceneY) {
-              root.openMediaContext(item, sceneX, sceneY,
-                queueRoot.visibleItems, "", index)
-            }
-            ShortcutHint {
-              active: hint !== ""
-              navHint: hint
-              readonly property string hint: {
-                queueList.currentIndex
-                queueList.contentY
-                root.panelCursorAction
-                root.panelCursorRegion
-                root.hintCtrlHeld
-                return root.pageListRowHint(index, queueList)
-              }
-            }
+          onReorderRequested: function(from, to) {
+            queueRoot.moveTrack(visibleItems[from], visibleItems[to])
           }
         }
       }

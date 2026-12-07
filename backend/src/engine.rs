@@ -310,11 +310,24 @@ async fn run_commands(
     player: Arc<Player>,
 ) {
     while let Some(request) = receiver.recv().await {
-        let result = match current_spirc.borrow().clone() {
-            Some(spirc) => execute(&spirc, &player, request.command)
+        let spirc = current_spirc.borrow().clone();
+        let result = match (spirc, request.command) {
+            (
+                Some(spirc),
+                Command::MoveQueueEntry {
+                    queue_snapshot,
+                    from,
+                    to,
+                },
+            ) => spirc
+                .move_queued_track(queue_snapshot, from, to)
+                .await
+                .map(|snapshot| serde_json::json!({ "queue_snapshot": snapshot }))
+                .map_err(|error| ProtocolError::new("queue_move_failed", error.to_string())),
+            (Some(spirc), command) => execute(&spirc, &player, command)
                 .map(|()| serde_json::json!({}))
                 .map_err(|error| ProtocolError::new("engine_error", error.to_string())),
-            None => Err(ProtocolError::new(
+            (None, _) => Err(ProtocolError::new(
                 "engine_reconnecting",
                 "playback is reconnecting to Spotify",
             )),
@@ -397,6 +410,7 @@ fn execute_spirc_command(spirc: &Spirc, player: &Player, command: Command) -> Re
             let uri = SpotifyUri::from_uri(&uri).context("invalid Spotify URI")?;
             spirc.add_to_queue(uri)?;
         }
+        Command::MoveQueueEntry { .. } => bail!("queue moves require a receiver reply"),
         Command::Hello | Command::Ping | Command::GetState => {
             bail!("command is handled by the protocol server")
         }
