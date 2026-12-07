@@ -16,6 +16,7 @@ Item {
   property bool altHeld: false
   property bool active: false
   property string navHint: ""
+  property string trailingHint: ""
   property string separator: " "
   property bool showWash: true
   property color foreground: Theme.Color.foreground
@@ -30,11 +31,15 @@ Item {
   readonly property color keycapBorder: Qt.rgba(hintColor.r, hintColor.g,
     hintColor.b, Style.normalBorderAlpha)
 
-  readonly property string label: Api.shortcutOverlayLabel(sequences, {
-    ctrl: ctrlHeld,
-    shift: shiftHeld,
-    alt: altHeld
-  }, active, navHint, separator)
+  readonly property string label: {
+    var keys = Api.shortcutOverlayLabel(sequences, {
+      ctrl: ctrlHeld,
+      shift: shiftHeld,
+      alt: altHeld
+    }, active, navHint, separator)
+    if (!active || !trailingHint) return keys
+    return (keys ? keys + separator : "") + trailingHint
+  }
   readonly property bool shown: label !== "" && (!parent || parent.enabled !== false)
   readonly property real reservedRight: shown
     ? keycap.implicitWidth + Style.space(4) : 0

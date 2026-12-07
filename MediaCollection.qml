@@ -464,10 +464,9 @@ Item {
           sequences: selected ? ["C"] : []
           active: root.keyboardHintsActive && (hint !== "" || selected)
           separator: reorderShortcuts.length ? "   " : " "
-          navHint: reorderShortcuts.length
-            ? (hint ? hint + separator : "") + "Shift + "
-              + reorderShortcuts.map(Api.shortcutKeycap).join(" / ")
-            : hint
+          navHint: hint
+          trailingHint: reorderShortcuts.length
+            ? "Shift + " + reorderShortcuts.map(Api.shortcutKeycap).join(" / ") : ""
           readonly property var reorderShortcuts: {
             if (!selected || !root.showReorderShortcutHints || !root.canReorderItem(index)) return []
             var keys = []
