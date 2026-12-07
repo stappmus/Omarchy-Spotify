@@ -5856,6 +5856,7 @@ Item {
           allowReorder: queueRoot.editable && queueRoot.manuallyQueued.length > 1
           reorderItemAllowed: function(item) { return item.manuallyQueued }
           dragScrollEnabled: false
+          showReorderHandles: queueRoot.manuallyQueued.length > 1
           emptyMessage: root.queueFilter.trim() ? "No matching songs in the queue."
             : "Nothing is queued to play next."
           onSourceItemsChanged: cancelReorder()

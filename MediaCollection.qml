@@ -52,6 +52,7 @@ Item {
   property bool reorderBusy: false
   property var reorderItemAllowed: null
   property bool dragScrollEnabled: true
+  property bool showReorderHandles: false
   property int dragSourceIndex: -1
   property int dragDestinationIndex: -1
   property real dragSceneY: 0
@@ -438,6 +439,7 @@ Item {
         showPlaylist: root.showPlaylist
         showSave: root.showSave
         reorderEnabled: root.canReorderItem(index)
+        showReorderHandle: root.showReorderHandles
         reorderDragging: root.dragSourceIndex === index
         reorderDropIndicator: root.dragDestinationIndex === index
           && root.dragSourceIndex !== index
