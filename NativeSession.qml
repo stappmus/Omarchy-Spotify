@@ -111,7 +111,19 @@ Item {
     sessionChecked = true
     resetPending("Sign-in cancelled")
   }
+  property bool stoppingForClose: false
+  property bool reopenAfterClose: false
+
+  function closeSession() {
+    reopenAfterClose = false
+    restartLogin = false
+    stoppingForClose = initialized
+    wanted = false
+    loggedIn = false
+    lastError = ""
+  }
   function restoreSession() {
+    if (stoppingForClose) { reopenAfterClose = true; return }
     if (!enabled || loginBusy || sessionBusy) return
     sessionChecked = false
     wanted = true
@@ -178,7 +190,13 @@ Item {
       root.initialized = false
       root.sessionBusy = false
       root.resetPending("Spotify session stopped")
-      if (root.restartLogin) {
+      if (root.stoppingForClose) {
+        root.stoppingForClose = false
+        root.sessionChecked = true
+        root.loginBusy = false
+        if (root.reopenAfterClose) Qt.callLater(root.restoreSession)
+        root.reopenAfterClose = false
+      } else if (root.restartLogin) {
         root.restartLogin = false
         Qt.callLater(function() { root.wanted = true })
       } else {

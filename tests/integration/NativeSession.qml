@@ -33,9 +33,20 @@ ShellRoot {
         auth.request("GET", "/me/tracks", {limit: 3}, null, function(status, data, error) {
           if (status !== 200 || error || data.path !== "/me/tracks") throw new Error("Native request did not complete")
           test.phase = 5
-          auth.logout()
+          auth.closeSession()
         })
       } else if (test.phase === 5 && !auth.initialized) {
+        if (auth.wanted || auth.loggedIn) throw new Error("Close retained the worker")
+        test.phase = 6
+        auth.restoreSession()
+      } else if (test.phase === 6 && auth.initialized && auth.sessionChecked) {
+        test.phase = 7
+        auth.closeSession()
+        auth.restoreSession()
+      } else if (test.phase === 7 && auth.initialized && auth.sessionChecked && !auth.stoppingForClose && auth.wanted) {
+        test.phase = 8
+        auth.logout()
+      } else if (test.phase === 8 && !auth.initialized) {
         if (auth.loggedIn || auth.loginBusy || Object.keys(auth.pending).length) throw new Error("Logout retained state or requests")
         console.log("NATIVE_SESSION_PASS")
         Qt.quit()
