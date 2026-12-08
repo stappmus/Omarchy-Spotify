@@ -976,6 +976,17 @@ Item {
     })
   }
 
+  property bool playerClosed: false
+  function closePlayer() {
+    if (uiVisible) return // Another player surface still owns the session.
+    playerClosed = true
+    dataSerial++
+    spotifyApi.cancelAll()
+    stopEngine()
+    authManager.closeSession()
+    succeed("")
+  }
+
   function setUiVisible(key, value) {
     var name = String(key || "surface")
     var next = ({})
@@ -984,6 +995,12 @@ Item {
     if (value) next[name] = true
     visibleSurfaces = next
     if (value) {
+      if (playerClosed) {
+        playerClosed = false
+        localPlaybackStopped = false
+        succeed("")
+        authManager.restoreSession()
+      }
       noteActivity()
       // SpotifyApi restores the keyring-backed session when needed. Do this for
       // every opened surface so the mini-player can discover remote Spotify
@@ -3900,13 +3917,18 @@ Item {
       root.fail(reason)
     }
     function onStarted() {
+      if (root.playerClosed) { root.stopEngine(); return }
       root.localRuntimeDeviceName = root.deviceName
       root.localDeviceId = ""
       root.succeed("Playback started on this computer")
       if (root.uiVisible) root.ensureVisibleLocalReceiver()
       if (root.pendingPlayback || root.localActivationRequested) deviceProbeTimer.restart()
     }
-    function onStopped() { root.succeed("Playback stopped on this computer") }
+    function onStopped() {
+      if (root.playerClosed) return
+      root.succeed("Playback stopped on this computer")
+      if (root.uiVisible) root.ensureVisibleLocalReceiver()
+    }
     function onAuthenticationSucceeded() {
       if (root.loginFlowActive) root.finishLoginFlow()
       else root.succeed("Playback on this computer is connected")

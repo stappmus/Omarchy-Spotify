@@ -1914,6 +1914,7 @@ Item {
     if (service) {
       service.setUiVisible("full-panel", false)
       service.cancelSearch(false)
+      service.closePlayer()
     }
     closingFromHost = false
   }
@@ -2036,10 +2037,10 @@ Item {
   onPanelCursorActiveChanged: syncCollectionCursor()
   onShortcutModeLatchedChanged: syncCollectionCursor()
   onHeldModifierFlagsChanged: syncCollectionCursor()
-  onFullyConnectedChanged: Qt.callLater(function() { root.updateLoginGate() })
-  onAccountConnectedChanged: Qt.callLater(function() { root.updateLoginGate() })
-  onSessionPendingChanged: Qt.callLater(function() { root.updateLoginGate() })
-  onServiceChanged: Qt.callLater(function() { root.updateLoginGate() })
+  onFullyConnectedChanged: Qt.callLater(root.updateLoginGate)
+  onAccountConnectedChanged: Qt.callLater(root.updateLoginGate)
+  onSessionPendingChanged: Qt.callLater(root.updateLoginGate)
+  onServiceChanged: Qt.callLater(root.updateLoginGate)
 
 
   Connections {
