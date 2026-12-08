@@ -88,3 +88,18 @@ if rg -i 'ReferenceError|TypeError|binding loop|Cannot assign|Unable to assign|F
   exit 1
 fi
 echo 'Quickshell app smoke test passed.'
+
+cp "$source_root/tests/integration/PlaylistPicker.qml" "$test_root/app/shell.qml"
+env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=generic NO_AT_BRIDGE=1 XDG_STATE_HOME="$test_root/state" \
+  timeout 10s dbus-run-session -- qs --no-color -p "$test_root/app" > "$test_root/picker-output" 2>&1 || {
+  cat "$test_root/picker-output"
+  exit 1
+}
+rg -q PLAYLIST_PICKER_PASS "$test_root/picker-output" || {
+  cat "$test_root/picker-output"
+  exit 1
+}
+if rg -i 'ReferenceError|TypeError|binding loop|Cannot assign|Unable to assign|Failed to load configuration' "$test_root/picker-output"; then
+  exit 1
+fi
+echo 'Quickshell playlist picker pagination passed.'
