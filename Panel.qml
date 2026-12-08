@@ -2405,6 +2405,9 @@ Item {
   Connections {
     target: root.service
     ignoreUnknownSignals: true
+    function onPlaylistPageLoaded() {
+      if (playlistPicker.opened) Qt.callLater(playlistPicker.loadNextPage)
+    }
     function onLyricsPluginPromptRequested(surface, availability) {
       if (String(surface) === root.lyricsRequestKey) lyricsInstallPopup.open()
     }
@@ -2740,6 +2743,17 @@ Item {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+    function loadNextPage() {
+      if (opened && root.service && root.service.playlistsNext
+          && !root.service.playlistsLoading) root.service.loadMorePlaylists()
+    }
+
+    onOpened: {
+      if (!root.service) return
+      if (root.service.playlistsLoaded) loadNextPage()
+      else root.service.loadSidebarPlaylists()
+    }
+
     background: BorderSurface {
       color: root.popupBackground
       radius: Style.cornerRadius
@@ -2808,6 +2822,7 @@ Item {
 
       ListView {
         id: playlistPickerList
+        objectName: "playlistPickerList"
         width: parent.width
         height: Math.min(Style.space(340), Math.max(Style.space(80), contentHeight))
         model: root.service ? root.service.editablePlaylists() : []

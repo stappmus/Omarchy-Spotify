@@ -481,6 +481,7 @@ Item {
 
   readonly property int cacheLimit: 200
 
+  signal playlistPageLoaded()
   signal operationFailed(string reason)
   signal radioPlaylistReady(var playlist)
   signal lyricsPluginPromptRequested(string surface, string availability)
@@ -1526,6 +1527,7 @@ Item {
           if (spec.mergeDiscover === true
               && (root.discoverLoaded || root.discoverLoading))
             root.mergeDiscoverCandidates(page.items)
+          if (kind === "playlists") root.playlistPageLoaded()
         }
         if (typeof callback === "function") callback()
       })
