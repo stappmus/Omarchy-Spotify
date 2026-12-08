@@ -37,6 +37,18 @@ pub struct SpotifySession {
     observer: tokio::sync::OnceCell<Arc<Observer>>,
 }
 
+// A failed or cancelled dealer startup can consume librespot's one-use builder.
+// Discard that session so the next request can establish a fresh connection.
+struct StartingObserver<'a>(Option<&'a Session>);
+
+impl Drop for StartingObserver<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.0 {
+            session.shutdown();
+        }
+    }
+}
+
 impl SpotifySession {
     pub fn api(&self) -> NativeApi {
         NativeApi::new(&self.session)
@@ -48,7 +60,17 @@ impl SpotifySession {
     /// The connect-state observer, registered on first use.
     pub async fn observer(&self) -> Result<Arc<Observer>> {
         self.observer
-            .get_or_try_init(|| Observer::start(&self.session))
+            .get_or_try_init(|| async {
+                let message = "Lost connection to Spotify playback controls. Try again.";
+                anyhow::ensure!(!self.session.is_invalid(), message);
+                let mut startup = StartingObserver(Some(&self.session));
+                let observer = Observer::start(&self.session).await.map_err(|error| {
+                    warn!("Spotify playback observer failed to start: {error:#}");
+                    anyhow!(message)
+                })?;
+                startup.0 = None;
+                Ok::<_, anyhow::Error>(observer)
+            })
             .await
             .cloned()
     }
@@ -246,6 +268,24 @@ fn account_is_premium(account_type: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupted_observer_start_invalidates_the_cached_session() {
+        let session = SpotifySession {
+            session: Session::new(SessionConfig::default(), None),
+            observer: tokio::sync::OnceCell::new(),
+        };
+        let mut startup = Box::pin(session.observer());
+        tokio::select! {
+            biased;
+            _ = &mut startup => unreachable!(),
+            _ = std::future::ready(()) => {}
+        }
+        drop(startup);
+        assert!(session.session.is_invalid());
+        let error = session.observer().await.err().expect("invalid session");
+        assert!(error.to_string().contains("Lost connection to Spotify"));
+    }
 
     #[test]
     fn a_recent_failure_blocks_a_new_connect() {
