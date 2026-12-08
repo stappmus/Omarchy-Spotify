@@ -88,10 +88,7 @@ BarWidget {
     if (lyricsInstallPromptVisible) return ["prompt-cancel", "prompt-confirm"]
     if (miniShortcutHelpVisible) return ["help-close"]
     if (spotify && !spotify.accountConnected) {
-      var setupActions = ["setup"]
-      if (spotify.loginBusy) setupActions.push("setup-cancel")
-      setupActions.push("open")
-      return setupActions
+      return [spotify.loginBusy ? "setup-cancel" : "setup", "open"]
     }
     var actions = []
     if (spotify && spotify.currentArtistContextAvailable) actions.push("artist")
@@ -843,8 +840,8 @@ BarWidget {
           spacing: Style.space(6)
 
           Button {
-            text: root.spotify && root.spotify.loginBusy
-              ? "Working…" : "Set up and continue"
+            visible: root.spotify && !root.spotify.loginBusy
+            text: "Set up and continue"
             iconText: "󰍂"
             foreground: root.foreground
             hasCursor: root.miniCursorActive && root.miniCursor === "setup"
