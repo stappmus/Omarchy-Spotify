@@ -5,11 +5,16 @@ import "." as Plugin
 ShellRoot {
   id: test
   property int phase: 0
+  property int logoutCount: 0
   Plugin.NativeSession {
     id: auth
     pluginDir: decodeURIComponent(String(Qt.resolvedUrl("."))).replace(/^file:\/\//, "").replace(/\/$/, "")
     enabled: true
     openBrowserAutomatically: false
+    onLogoutFinished: {
+      if (initialized) throw new Error("Sign-out completed with a running worker")
+      test.logoutCount++
+    }
   }
   Timer {
     interval: 20
@@ -34,9 +39,18 @@ ShellRoot {
           if (status !== 200 || error || data.path !== "/me/tracks") throw new Error("Native request did not complete")
           test.phase = 5
           auth.logout()
+          if (!auth.logoutBusy || auth.loggedIn || test.logoutCount)
+            throw new Error("Sign-out completed before the worker stopped")
         })
-      } else if (test.phase === 5 && !auth.initialized) {
-        if (auth.loggedIn || auth.loginBusy || Object.keys(auth.pending).length) throw new Error("Logout retained state or requests")
+      } else if (test.phase === 5 && test.logoutCount === 1) {
+        if (auth.loggedIn || auth.logoutBusy || auth.loginBusy || Object.keys(auth.pending).length)
+          throw new Error("Logout retained state or requests")
+        auth.restoreSession()
+        if (auth.wanted || !auth.sessionChecked)
+          throw new Error("Automatic restoration bypassed sign-out")
+        auth.logout()
+        if (test.logoutCount !== 2 || auth.logoutBusy)
+          throw new Error("Offline sign-out retry did not settle")
         console.log("NATIVE_SESSION_PASS")
         Qt.quit()
       }

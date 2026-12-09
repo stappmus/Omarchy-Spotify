@@ -129,6 +129,18 @@ ShellRoot {
       if (JSON.stringify(volumes) !== JSON.stringify([
           ["office123", 0], ["studio123", 0], ["office123", 42], ["studio123", 2]]))
         throw new Error("Mute did not restore each speaker's audible level: " + JSON.stringify(volumes))
+
+      spotifyService.succeed("")
+      spotifyService.daemon.credentialsCleared()
+      if (spotifyService.statusMessage) throw new Error("A stray playback clear reported sign-out")
+      spotifyService.logoutPlaybackPending = true
+      spotifyService.daemon.credentialsClearFailed("Credential fixture failed")
+      if (spotifyService.logoutBusy || !spotifyService.logoutFailed || !spotifyService.lastError || spotifyService.statusMessage)
+        throw new Error("Sign-out did not report the credential deletion error")
+      spotifyService.logoutPlaybackPending = true
+      spotifyService.daemon.credentialsCleared()
+      if (spotifyService.logoutBusy || spotifyService.logoutFailed || spotifyService.lastError || !spotifyService.statusMessage)
+        throw new Error("Sign-out retry did not settle after a successful cleanup")
       console.log("APP_SMOKE_PASS")
       Qt.quit()
     }

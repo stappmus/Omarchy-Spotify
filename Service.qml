@@ -101,8 +101,9 @@ Item {
   readonly property bool sessionPending: !authManager.sessionChecked
   readonly property bool fullyConnected: daemonManager.playbackReady
     && authManager.loggedIn && daemonManager.credentialsAvailable
+  readonly property bool logoutBusy: logoutAuthPending || logoutPlaybackPending
   readonly property bool loginBusy: daemonManager.setupBusy
-    || authManager.loginBusy
+    || logoutBusy || authManager.loginBusy
     || authManager.sessionBusy || !authManager.sessionChecked
     || daemonManager.authenticationBusy || daemonManager.credentialsClearBusy
     || !daemonManager.credentialsChecked || !daemonManager.requirementsChecked
@@ -437,6 +438,9 @@ Item {
   property alias searchLoading: searchController.searchLoading
   readonly property double searchCooldownUntil: spotifyApi.rateLimitedUntil
   function searchProgressText(timestamp) { return searchController.progressText(timestamp) }
+  property bool logoutAuthPending: false
+  property bool logoutPlaybackPending: false
+  property bool logoutFailed: false
   property string lastError: ""
   property string statusMessage: ""
 
@@ -488,7 +492,7 @@ Item {
 
   function loginProgressText() {
     if (daemonManager.setupBusy) return "Preparing playback on this computer"
-    if (daemonManager.credentialsClearBusy) return "Signing out"
+    if (logoutBusy) return "Signing out"
     if (authManager.loginBusy) return authManager.pairingCode
       ? "Enter " + authManager.pairingCode + " on Spotify" : "Opening Spotify sign-in"
     if (!settingsReady) return "Waiting for Spotify settings"
@@ -1417,7 +1421,7 @@ Item {
 
   // Retry a saved native session when a Spotify surface is opened.
   function activate(view) {
-    if (daemonManager.credentialsClearBusy) return
+    if (logoutBusy) return
     if (!authManager.loggedIn && authManager.sessionChecked) authManager.restoreSession()
     activeView = normalizedView(view)
     authManager.withAccessToken(function(token, error) {
@@ -3625,7 +3629,7 @@ Item {
   }
 
   function login() {
-    if (authManager.loginBusy || authManager.sessionBusy
+    if (logoutBusy || authManager.loginBusy || authManager.sessionBusy
         || daemonManager.setupBusy || daemonManager.authenticationBusy) return
     noteActivity()
     lastError = ""
@@ -3676,6 +3680,7 @@ Item {
 
   function finishLoginFlow() {
     loginFlowActive = false
+    logoutFailed = false
     succeed("Connected to Spotify")
     loadPlaybackState()
     loadProfile()
@@ -3690,9 +3695,16 @@ Item {
     clearPendingPlayback()
     deviceProbeTimer.stop()
     spotifyApi.cancelSearch()
-    daemonManager.clearCredentials()
+    logoutAuthPending = true
+    succeed("")
     authManager.logout()
-    clearData()
+  }
+
+  function finishLogout(reason) {
+    logoutPlaybackPending = false
+    logoutFailed = Boolean(reason)
+    if (logoutFailed) fail(reason)
+    else succeed("Signed out of Spotify")
   }
 
   function clearData() {
@@ -3879,6 +3891,14 @@ Item {
       spotifyApi.cancelAll()
       root.clearData()
     }
+    function onLogoutFinished() {
+      if (!root.logoutAuthPending) return
+      root.logoutPlaybackPending = true
+      root.logoutAuthPending = false
+      if (!daemonManager.clearCredentials()) {
+        root.finishLogout("Could not start clearing the saved Spotify session")
+      }
+    }
     function onSessionUnavailable(reason) {
       root.loginFlowActive = false
       if (reason) root.lastError = root.safeError(reason)
@@ -3917,8 +3937,14 @@ Item {
       root.loginFlowActive = false
       root.fail(reason)
     }
-    function onCredentialsCleared() { root.succeed("Signed out of Spotify") }
-    function onCredentialsClearFailed(reason) { root.fail(reason) }
+    function onCredentialsCleared() {
+      if (!root.logoutPlaybackPending) return
+      root.finishLogout("")
+    }
+    function onCredentialsClearFailed(reason) {
+      if (!root.logoutPlaybackPending) return
+      root.finishLogout(reason)
+    }
   }
 
   Connections {

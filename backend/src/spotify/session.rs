@@ -4,7 +4,9 @@
 
 use super::transport::NativeApi;
 use crate::config::BackendConfig;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 static CONFIG: OnceLock<BackendConfig> = OnceLock::new();
 pub fn configure(config: BackendConfig) {
     let _ = CONFIG.set(config);
@@ -14,7 +16,13 @@ fn get_default_cache_path() -> Option<std::path::PathBuf> {
 }
 fn clear_cached_streaming_credentials(path: &Option<std::path::PathBuf>) {
     if let Some(path) = path {
-        let _ = std::fs::remove_file(path.join("credentials.json"));
+        let _ = remove_if_present(&path.join("credentials.json"));
+    }
+}
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 use super::player::Observer;
@@ -143,13 +151,35 @@ fn drop_refused_login(
 }
 
 /// Logs out: drops the session and the cached login.
-pub async fn forget() {
+pub async fn forget() -> io::Result<()> {
     let mut slot = slot().lock().await;
     if let Some(current) = slot.current.take() {
         current.session.shutdown();
     }
     *slot = Slot::default();
-    clear_cached_streaming_credentials(&get_default_cache_path());
+    if let Some(config) = CONFIG.get() {
+        if [&config.credentials_root, &config.cache_root]
+            .into_iter()
+            .any(|root| !root.is_absolute() || root == Path::new("/"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsafe credential path",
+            ));
+        }
+        let mut failure = None;
+        for root in [&config.credentials_root, &config.cache_root] {
+            for kind in ["oauth", "zeroconf"] {
+                if let Err(error) = remove_if_present(&root.join(kind).join("credentials.json")) {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn install(

@@ -6406,7 +6406,7 @@ Item {
               Button {
                 text: "Cancel"
                 foreground: root.foreground
-                visible: root.service && root.service.loginBusy
+                visible: root.service && root.service.loginBusy && !root.service.logoutBusy
                 onClicked: if (root.service) root.service.cancelLogin()
               }
               Button {
@@ -6419,10 +6419,12 @@ Item {
                 onClicked: root.service.reconnectAccount()
               }
               Button {
-                text: "Log out"
+                text: root.service && root.service.logoutFailed && !root.service.auth.loggedIn
+                  ? "Retry sign-out" : "Log out"
                 iconText: "󰍃"
                 foreground: root.foreground
                 visible: root.service && (root.service.auth.loggedIn
+                  || root.service.logoutFailed
                   || root.service.daemon.credentialsAvailable)
                 enabled: root.service && !root.service.loginBusy
                   && !root.service.daemon.busy

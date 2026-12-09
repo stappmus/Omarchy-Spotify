@@ -17,6 +17,8 @@ Item {
   property bool sessionChecked: true
   property bool sessionBusy: false
   property bool loginBusy: false
+  property bool logoutBusy: false
+  property bool signedOut: false
   property string lastError: ""
   property string pairingCode: ""
   property string loginUrl: ""
@@ -29,6 +31,7 @@ Item {
   function tokenIsFresh() { return loggedIn }
   signal loginSucceeded()
   signal loggedOut()
+  signal logoutFinished()
   signal sessionUnavailable(string reason)
 
   function finishWaiters(token, error) {
@@ -59,6 +62,7 @@ Item {
     pairingCode = ""
     loginUrl = ""
     loggedIn = status === 200 && data && data.logged_in === true
+    if (loggedIn) signedOut = false
     lastError = error || ""
     finishWaiters(loggedIn ? "native-session" : "", lastError || "Log in to Spotify first")
     if (loggedIn) loginSucceeded()
@@ -90,7 +94,7 @@ Item {
     browser.running = true
   }
   function beginLogin() {
-    if (loginBusy) return
+    if (loginBusy || logoutBusy) return
     if (!enabled) { lastError = "Playback support is still being installed"; sessionUnavailable(lastError); return }
     lastError = ""
     loggedIn = false
@@ -112,12 +116,15 @@ Item {
     resetPending("Sign-in cancelled")
   }
   function restoreSession() {
-    if (!enabled || loginBusy || sessionBusy) return
+    if (!enabled || loginBusy || sessionBusy || signedOut) return
     sessionChecked = false
     wanted = true
     if (initialized) { sessionBusy = true; send("status", {}, settle) }
   }
   function logout() {
+    if (logoutBusy) return
+    logoutBusy = true
+    signedOut = true
     lastError = ""
     restartLogin = false
     loggedIn = false
@@ -127,9 +134,19 @@ Item {
     pairingCode = ""
     loginUrl = ""
     resetPending("Signed out of Spotify")
-    if (initialized) send("logout", {}, function() { root.wanted = false })
-    else wanted = false
     loggedOut()
+    // The bridge drains account-specific jobs before the playback remover runs.
+    if (initialized && worker.running) {
+      send("cancel", {}, function() { root.wanted = false })
+    } else {
+      var running = worker.running
+      wanted = false
+      if (!running) finishLogout()
+    }
+  }
+  function finishLogout() {
+    logoutBusy = false
+    logoutFinished()
   }
   function withAccessToken(callback) {
     // Legacy callers use this only as a readiness gate. No Web API grant exists.
@@ -162,10 +179,14 @@ Item {
   }
   Process {
     id: worker
-    command: [root.pluginDir + "/scripts/native-session.sh"]
+    command: ["/usr/bin/env", root.pluginDir + "/scripts/native-session.sh"]
     running: root.enabled && root.wanted
     stdinEnabled: true
     onStarted: {
+      if (root.logoutBusy) {
+        root.wanted = false
+        return
+      }
       root.sessionChecked = false
       root.initialized = true
       root.sessionBusy = !root.loginBusy
@@ -178,6 +199,11 @@ Item {
       root.initialized = false
       root.sessionBusy = false
       root.resetPending("Spotify session stopped")
+      if (root.logoutBusy) {
+        root.wanted = false
+        root.finishLogout()
+        return
+      }
       if (root.restartLogin) {
         root.restartLogin = false
         Qt.callLater(function() { root.wanted = true })

@@ -210,11 +210,18 @@ pub async fn serve(config: BackendConfig) -> Result<()> {
         if request.command == "cancel" || request.command == "logout" {
             jobs.abort_all();
             while jobs.join_next().await.is_some() {}
-            if request.command == "logout" {
-                session::forget().await;
-            }
-            tx.send(response(request.id, 200, json!({"logged_in":false}), ""))
+            if request.command == "logout" && session::forget().await.is_err() {
+                tx.send(response(
+                    request.id,
+                    500,
+                    Value::Null,
+                    "Could not remove the saved Spotify session",
+                ))
                 .await?;
+            } else {
+                tx.send(response(request.id, 200, json!({"logged_in":false}), ""))
+                    .await?;
+            }
             break; // Also discards every account-specific cache.
         }
         if request.command == "login" {
