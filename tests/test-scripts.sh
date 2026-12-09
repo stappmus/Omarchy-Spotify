@@ -215,6 +215,8 @@ printf '%s\n' \
   'if [ "${1:-}" = "--user" ]; then shift; fi' \
   'if [ "${1:-}" = "is-enabled" ]; then exit 1; fi' \
   'if [ "${1:-}" = "is-active" ]; then [ "${TEST_SERVICE_ACTIVE:-0}" = 1 ]; exit; fi' \
+  'if [ "${1:-}" = "stop" ] && [ -n "${TEST_STOP_STATE:-}" ]; then exit 1; fi' \
+  'if [ "${1:-}" = "show" ] && [ -n "${TEST_STOP_STATE:-}" ]; then printf "%s\n" "$TEST_STOP_STATE"; fi' \
   'exit 0' >"$mock_bin/systemctl"
 printf '%s\n' \
   '#!/bin/sh' \
@@ -426,20 +428,53 @@ TEST_OMARCHY_LOG="$omarchy_log" \
   "$source_root/scripts/uninstall.sh" >/dev/null
 [[ $(grep -c '^plugin remove quickshell.spotify --yes$' "$omarchy_log") -eq 1 ]]
 
-mkdir -p "$runtime_state/omarchy-spotify/oauth" "$runtime_cache/spotifyd/oauth"
+logout_config="$test_root/logout-config"
+logout_cache="$test_root/custom cache"
+fallback_logout_cache="$test_root/fallback cache"
+mkdir -p "$runtime_state/omarchy-spotify/oauth" "$runtime_cache/spotifyd/oauth" \
+  "$logout_config/omarchy-spotify" "$logout_cache/zeroconf" "$fallback_logout_cache/oauth"
+logout_config_file="$logout_config/omarchy-spotify/spotifyd.conf"
+printf '[global]\ncache_path = "%s"\n[spotifyd]\ncache_path = "%s"\n' \
+  "$logout_cache" "$fallback_logout_cache" >"$logout_config_file"
+touch "$logout_cache/keep" "$fallback_logout_cache/keep" "$fallback_logout_cache/oauth/credentials.json"
 printf '%s\n' '{"mock":"credential"}' \
   >"$runtime_state/omarchy-spotify/oauth/credentials.json"
 printf '%s\n' '{"mock":"legacy-credential"}' \
   >"$runtime_cache/spotifyd/oauth/credentials.json"
+printf '%s\n' '{"mock":"custom-legacy-credential"}' \
+  >"$logout_cache/zeroconf/credentials.json"
 XDG_CACHE_HOME="$runtime_cache" \
 XDG_STATE_HOME="$runtime_state" \
   "$source_root/scripts/playback-runtime.sh" credentials
-PATH="$mock_bin:$PATH" \
-XDG_CACHE_HOME="$runtime_cache" \
-XDG_STATE_HOME="$runtime_state" \
-  "$source_root/scripts/spotifyd-logout.sh"
+logout_environment=(
+  "PATH=$mock_bin:$PATH" "XDG_CONFIG_HOME=$logout_config"
+  "XDG_CACHE_HOME=$runtime_cache" "XDG_STATE_HOME=$runtime_state"
+)
+if env "${logout_environment[@]}" TEST_STOP_STATE=loaded "$source_root/scripts/spotifyd-logout.sh"; then
+  echo "logout succeeded even though playback could not stop" >&2
+  exit 1
+fi
+[[ -f $runtime_state/omarchy-spotify/oauth/credentials.json && -f $logout_cache/zeroconf/credentials.json ]]
+env "${logout_environment[@]}" TEST_STOP_STATE=not-found "$source_root/scripts/spotifyd-logout.sh"
 [[ ! -e $runtime_state/omarchy-spotify/oauth/credentials.json ]]
 [[ ! -e $runtime_cache/spotifyd/oauth/credentials.json ]]
+[[ ! -e $logout_cache/zeroconf/credentials.json && -f $logout_cache/keep ]]
+[[ ! -e $fallback_logout_cache/oauth/credentials.json && -f $fallback_logout_cache/keep ]]
+
+touch "$runtime_state/omarchy-spotify/oauth/credentials.json"
+touch "$fallback_logout_cache/oauth/credentials.json"
+printf '[global]\ncache_path = "/"\n[spotifyd]\ncache_path = "%s"\n' \
+  "$fallback_logout_cache" >"$logout_config_file"
+if env "${logout_environment[@]}" "$source_root/scripts/spotifyd-logout.sh"; then
+  echo "logout succeeded without verifying the native cache root" >&2
+  exit 1
+fi
+[[ ! -e $runtime_state/omarchy-spotify/oauth/credentials.json ]]
+[[ ! -e $fallback_logout_cache/oauth/credentials.json ]]
+printf '[global]\n' >"$logout_config_file"
+touch "$runtime_state/omarchy-spotify/oauth/credentials.json"
+env "${logout_environment[@]}" "$source_root/scripts/spotifyd-logout.sh"
+[[ ! -e $runtime_state/omarchy-spotify/oauth/credentials.json ]]
 if XDG_CACHE_HOME="$runtime_cache" XDG_STATE_HOME="$runtime_state" \
     "$source_root/scripts/playback-runtime.sh" credentials; then
   echo "playback-runtime.sh reported removed credentials" >&2

@@ -218,12 +218,13 @@ Item {
   }
 
   function clearCredentials() {
-    if (credentialsClearBusy || authenticationBusy) return
+    if (credentialsClearBusy || authenticationBusy) return false
     credentialsClearBusy = true
     busy = true
     lastError = ""
-    clearCredentialsCommand.command = [pluginDir + "/scripts/spotifyd-logout.sh"]
+    clearCredentialsCommand.command = ["/bin/bash", pluginDir + "/scripts/spotifyd-logout.sh"]
     clearCredentialsCommand.running = true
+    return true
   }
 
   onMprisPresentChanged: {
@@ -468,7 +469,7 @@ Item {
         root.credentialsChecked = true
         root.credentialsCleared()
       } else {
-        root.lastError = "Could not clear the saved playback session"
+        root.lastError = "Could not remove the saved Spotify session. Retry signing out."
         root.credentialsClearFailed(root.lastError)
         root.checkCredentials()
       }
