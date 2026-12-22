@@ -1,0 +1,25 @@
+[Unit]
+Description=Omarchy Spotify v2 daemon
+Documentation=https://github.com/stappmus/Omarchy-Spotify
+Requires=omarchy-spotify.socket
+After=graphical-session.target sound.target omarchy-spotify.socket
+Wants=sound.target
+Conflicts=omarchy-spotifyd.service
+
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/omarchy-spotify/omarchy-spotify-backend
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+StateDirectory=omarchy-spotify
+StateDirectoryMode=0700
+CacheDirectory=omarchy-spotify
+CacheDirectoryMode=0700

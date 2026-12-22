@@ -1,0 +1,24 @@
+[package]
+name = "spotify-daemon"
+description = "Authoritative Omarchy Spotify v2 daemon and isolated audio worker binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "omarchy-spotify-backend"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+spotify-core = { path = "../spotify-core" }
+spotify-providers = { path = "../spotify-providers" }
+tokio.workspace = true

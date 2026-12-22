@@ -1,10 +1,10 @@
 #!/usr/bin/python3
 """Discover and activate genuine Spotify Connect receivers on the local LAN.
 
-Activation uses spotifyd's owner-only reusable credential, a short-lived
-streaming access token, or a receiver-scoped authorization code according to
-the receiver's advertised token type. Credentials and derived keys never leave
-this process; stdout contains device metadata or a status result only.
+Activation receives the daemon's reusable credential and short-lived streaming
+access token strictly over private stdin JSON. Credentials and derived keys
+never touch disk here or leave this process; stdout contains device metadata or
+a status result only.
 """
 
 from __future__ import annotations
@@ -51,7 +51,12 @@ SONOS_CLIENT_ID = "9b377073ea334637b1406f329ce005de"
 SONOS_AVTRANSPORT = "urn:schemas-upnp-org:service:AVTransport:1"
 SONOS_RENDERING_CONTROL = "urn:schemas-upnp-org:service:RenderingControl:1"
 SONOS_PLAY_MODES = {
-    "NORMAL", "REPEAT_ALL", "REPEAT_ONE", "SHUFFLE", "SHUFFLE_NOREPEAT"
+    "NORMAL",
+    "REPEAT_ALL",
+    "REPEAT_ONE",
+    "SHUFFLE",
+    "SHUFFLE_NOREPEAT",
+    "SHUFFLE_REPEAT_ONE",
 }
 
 
@@ -414,44 +419,16 @@ def request_json_with_retry(
     raise last_error or ConnectError("receiver did not respond")
 
 
-def credentials_paths() -> list[Path]:
-    state_root = os.environ.get("XDG_STATE_HOME")
-    if not state_root:
-        state_root = str(Path.home() / ".local" / "state")
-    cache_root = os.environ.get("XDG_CACHE_HOME")
-    if not cache_root:
-        cache_root = str(Path.home() / ".cache")
-    durable = Path(state_root) / "omarchy-spotify"
-    legacy = Path(cache_root) / "spotifyd"
-    return [
-        durable / "oauth" / "credentials.json",
-        durable / "zeroconf" / "credentials.json",
-        legacy / "oauth" / "credentials.json",
-        legacy / "zeroconf" / "credentials.json",
-    ]
-
-
-def credentials_path() -> Path:
-    paths = credentials_paths()
-    return next((path for path in paths if path.exists()), paths[0])
-
-
-def load_credentials() -> tuple[str, int, bytes]:
-    path = credentials_path()
+def parse_activation_credentials(payload: dict[str, Any]) -> tuple[str, int, bytes]:
     try:
-        metadata = path.stat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
-            raise ConnectError("local playback credentials are unavailable")
-        if metadata.st_mode & 0o077 or metadata.st_size > 65_536:
-            raise ConnectError("local playback credentials are not private")
-        payload = json.loads(path.read_text(encoding="utf-8"))
         username = str(payload.get("username") or "")
         auth_type = int(payload.get("auth_type", -1))
-        auth_data = base64.b64decode(str(payload.get("auth_data") or ""), validate=True)
-    except ConnectError:
-        raise
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
-        raise ConnectError("local playback credentials are unavailable") from error
+        if "auth_data_hex" in payload:
+            auth_data = bytes.fromhex(str(payload.get("auth_data_hex") or ""))
+        else:
+            auth_data = base64.b64decode(str(payload.get("auth_data") or ""), validate=True)
+    except (ValueError, TypeError) as error:
+        raise ConnectError("local playback credentials are invalid") from error
     if not username or len(username.encode("utf-8")) > 512:
         raise ConnectError("local playback credentials are invalid")
     if auth_type not in (1, 2, 3) or not auth_data or len(auth_data) > 4096:
@@ -688,13 +665,18 @@ def exchange_authorization_code(access_token: str, receiver: dict[str, Any]) -> 
     return result
 
 
-def activate_receiver(device_id: str, access_token: str = "") -> dict[str, Any]:
+def activate_receiver(
+    device_id: str,
+    access_token: str,
+    username: str,
+    auth_type: int,
+    auth_data: bytes,
+) -> dict[str, Any]:
     if not DEVICE_ID_RE.fullmatch(device_id):
         raise ConnectError("invalid receiver id")
     receiver = find_receiver(device_id)
     if receiver is None:
         raise ConnectError("receiver is no longer discoverable")
-    username, auth_type, auth_data = load_credentials()
 
     info_query = urllib.parse.urlencode({
         "action": "getInfo", "version": receiver["serviceVersion"]
@@ -717,20 +699,22 @@ def activate_receiver(device_id: str, access_token: str = "") -> dict[str, Any]:
             blob = exchange_authorization_code(access_token, receiver)
             client_key = ""
         elif token_type == "accesstoken":
-            # Official ZeroConf access-token login accepts the short-lived
-            # streaming token as the blob. Device-scoped minting is only a
-            # fallback: Spotify's device-auth reply is not always JSON, and
-            # failing that call used to abort before addUser ran.
-            if minted_access_token:
+            # Never transmit the raw desktop login5 access token over plaintext
+            # LAN HTTP. Always mint a receiver-scoped token first; if device-auth
+            # fails, fall back to the DH-encrypted reusable credential blob.
+            if not minted_access_token:
+                minted_access_token = True
                 try:
                     blob = exchange_access_token(access_token, receiver)
+                    client_key = ""
                 except ConnectError:
                     token_type = "default"
                     time.sleep(0.25)
                     continue
             else:
-                blob = validated_access_token(access_token)
-            client_key = ""
+                token_type = "default"
+                time.sleep(0.25)
+                continue
         else:
             public_key = str(info.get("publicKey") or "")
             blob, client_key = build_login_blob(
@@ -864,9 +848,17 @@ def main() -> int:
             emit({"schemaVersion": 1, "devices": devices})
             return 0
         if command == "activate":
-            device_id = sys.stdin.readline(256).strip()
-            access_token = sys.stdin.readline(4097).strip()
-            emit(activate_receiver(device_id, access_token))
+            raw = sys.stdin.read(16_384).strip()
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError as error:
+                raise ConnectError("invalid activation payload") from error
+            if not isinstance(payload, dict):
+                raise ConnectError("invalid activation payload")
+            device_id = str(payload.get("device_id") or "").strip()
+            access_token = str(payload.get("access_token") or "").strip()
+            username, auth_type, auth_data = parse_activation_credentials(payload)
+            emit(activate_receiver(device_id, access_token, username, auth_type, auth_data))
             return 0
         if command == "control":
             device_id = sys.stdin.readline(256).strip()

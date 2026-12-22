@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "quickshell.spotify",
   "name": "Omarchy Spotify",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "author": "QuickshellSpotify",
   "license": "MIT",
-  "description": "Spotify in Quickshell with all the features you need\u2014using about 60 MB of memory versus roughly 950 MB for the official client.",
+  "description": "Browse Spotify, manage playlists and control playback on this computer or a Connect device.",
   "kinds": [
     "service",
     "bar-widget",
@@ -19,7 +19,7 @@
   },
   "barWidget": {
     "displayName": "Omarchy Spotify",
-    "description": "Spotify in Quickshell with all the features you need\u2014using about 60 MB of memory versus roughly 950 MB for the official client.",
+    "description": "Browse Spotify, manage playlists and control playback on this computer or a Connect device.",
     "category": "Media",
     "aliases": [
       "spotify",
@@ -44,7 +44,8 @@
       "maxBarTextWidth": "240",
       "fixedBarWidth": "Off",
       "audioQuality": "320 kbps",
-      "showArtwork": "On"
+      "showArtwork": "On",
+      "observationMode": "Automatic"
     },
     "schema": [
       {
@@ -53,6 +54,17 @@
         "label": "This computer appears as",
         "defaultValue": "Omarchy Spotify",
         "description": "Shown in Devices immediately. Spotify Connect uses the new name the next time local playback starts."
+      },
+      {
+        "key": "observationMode",
+        "type": "enum",
+        "label": "Playback observation",
+        "defaultValue": "Automatic",
+        "options": [
+          "Automatic",
+          "Always connected",
+          "On demand"
+        ]
       },
       {
         "key": "idleShutdownMinutes",
@@ -107,7 +119,7 @@
           "Off"
         ],
         "defaultValue": "On",
-        "description": "After the first shortcut, matching controls show the next key to press. Shortcuts still work when this is off."
+        "description": "Hold a modifier to see shortcuts. Toggle hints with Ctrl+H."
       },
       {
         "key": "showLyrics",

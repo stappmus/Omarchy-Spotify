@@ -1,0 +1,115 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+Item {
+    id: root
+    visible: false
+    readonly property string overridePath: Quickshell.env("OMARCHY_SPOTIFY_SOCKET") || ""
+    readonly property string socketPath: overridePath || Quickshell.env("XDG_RUNTIME_DIR") + "/omarchy-spotify/daemon.sock"
+    readonly property alias client: protocol
+    readonly property var activeSocket: socketLoader.item
+    property bool connecting: false
+    property bool setupNeeded: false
+    property string setupStatus: ""
+    readonly property string runtime: decodeURIComponent(String(Qt.resolvedUrl("../../packaging/scripts/runtime.sh")).replace(/^file:\/\//, ""))
+
+    function wake() {
+        if (protocol.connected || connecting) return
+        protocol.backoff.stop()
+        protocol.suspended = false
+        protocol.retries = 0
+        setupNeeded = false
+        connecting = true
+        if (overridePath) connectNow()
+        else starter.running = true
+    }
+
+    // A failed connect leaves Quickshell's Socket holding a dead QLocalSocket;
+    // recreate the Socket via Loader so retries always open a fresh connection.
+    function connectNow() {
+        if (protocol.suspended || (activeSocket && activeSocket.connected)) return
+        connecting = true
+        socketLoader.active = false
+        socketLoader.active = true
+    }
+
+    function disconnectSocket() {
+        connecting = false
+        socketLoader.active = false
+    }
+
+    function check() {
+        if (!checker.running) {
+            setupStatus = ""
+            checker.running = true
+        }
+    }
+
+    Process {
+        id: checker
+        command: ["bash", root.runtime, "check"]
+        onExited: code => root.setupStatus = code === 0 ? "runtimeReady" : "runtimeMissing"
+    }
+
+    Process {
+        id: starter
+        command: ["systemctl", "--user", "start", "omarchy-spotify.socket"]
+        onExited: code => {
+            if (code === 0) root.connectNow()
+            else {
+                root.connecting = false
+                root.setupNeeded = true
+            }
+        }
+    }
+
+    Protocol {
+        id: protocol
+        onSend: line => {
+            if (root.activeSocket && root.activeSocket.connected) {
+                root.activeSocket.write(line)
+                root.activeSocket.flush()
+            }
+        }
+        onRetry: root.connectNow()
+        onExhausted: {
+            root.disconnectSocket()
+            root.setupNeeded = true
+        }
+        onFault: code => {
+            root.disconnectSocket()
+            if (protocol.connected) protocol.closed()
+        }
+    }
+
+    Component {
+        id: socketComponent
+        Socket {
+            path: root.socketPath
+            connected: true
+            parser: SplitParser {
+                splitMarker: "\n"
+                onRead: data => {
+                    protocol.receive(data)
+                    if (protocol.suspended) root.disconnectSocket()
+                }
+            }
+            onConnectionStateChanged: {
+                root.connecting = false
+                if (connected) protocol.opened()
+                else if (protocol.connected) protocol.closed()
+            }
+            onError: {
+                root.connecting = false
+                if (!protocol.suspended && !protocol.backoff.running) protocol.closed()
+            }
+        }
+    }
+
+    Loader {
+        id: socketLoader
+        active: false
+        sourceComponent: socketComponent
+    }
+}

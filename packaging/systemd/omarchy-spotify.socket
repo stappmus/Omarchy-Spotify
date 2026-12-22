@@ -1,0 +1,12 @@
+[Unit]
+Description=Omarchy Spotify v2 private IPC socket
+Documentation=https://github.com/stappmus/Omarchy-Spotify
+
+[Socket]
+ListenStream=%t/omarchy-spotify/daemon.sock
+DirectoryMode=0700
+SocketMode=0600
+Accept=no
+RemoveOnStop=yes
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=15
