@@ -137,8 +137,9 @@ Each step is 5%, the same as Ctrl+Up / Ctrl+Down. This changes Spotify's own
 volume, including speakers, not the computer's output level.
 
 Click the Spotify icon on the left side of the bar. If the native backend is
-not installed yet, run the bundled installer once (or copy the command from the
-setup prompt):
+not installed or needs an update for a new release, click **Set up & continue**
+(or **Update & continue**) right inside the player. You can also run the
+installer directly from a terminal:
 
 ```bash
 bash "$HOME/.config/omarchy/plugins/quickshell.spotify/packaging/scripts/runtime.sh" install
@@ -147,11 +148,17 @@ bash "$HOME/.config/omarchy/plugins/quickshell.spotify/packaging/scripts/runtime
 Then choose **Log in with Spotify** to finish sign-in in your browser. You can
 move the widget later with Omarchy's bar controls.
 
-The native backend installs the `omarchy-spotify.socket` and
-`omarchy-spotify.service` user units so the daemon starts on demand and suspends
-back to 0 MB when idle. External build/runtime dependencies are Cargo/Rust,
-`libpulse`, `openssl`, `pkg-config`, and (optionally) `avahi` + `python3` for
-LAN/Sonos speaker discovery and activation.
+The installer first tries to download the exact-tag attested prebuilt binary
+for `x86_64` or `aarch64` from GitHub Releases (verifying its SHA-256 checksum
+and Sigstore build provenance via `gh attestation verify` against the release
+workflow and commit digest) and falls back automatically to a locked local
+Cargo build when offline, unverified, or modified. It installs the
+`omarchy-spotify.socket` and `omarchy-spotify.service` user units (and cleans
+up legacy v1 `omarchy-spotifyd.service` units on upgrade) so the daemon starts
+on demand and suspends back to 0 MB when idle. External build/runtime
+dependencies are `libpulse`, `openssl`, `pkg-config`, Cargo/Rust (for source
+fallback), and optionally `avahi` + `python3` for LAN/Sonos speaker discovery
+and activation.
 
 ## Log in with Spotify
 

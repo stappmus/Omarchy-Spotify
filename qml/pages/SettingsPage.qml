@@ -84,6 +84,13 @@ Flickable {
             Layout.preferredHeight: childrenRect.height
             spacing: 6
             ControlButton { label: panel.svc.t("check"); onClicked: panel.svc.backend.check() }
+            ControlButton {
+                visible: panel.svc.backend.updateAvailable
+                selected: true
+                enabled: !panel.svc.backend.installing
+                label: panel.svc.t(panel.svc.backend.installing ? "updatingRuntime" : "updateNow")
+                onClicked: panel.svc.installOrUpdateRuntime()
+            }
             ControlButton { label: panel.svc.t("report"); onClicked: panel.svc.diagnostics() }
             ControlButton { label: panel.svc.t("copy"); enabled: !!panel.svc.report; onClicked: panel.svc.copy(panel.svc.report) }
             ControlButton { label: panel.svc.t("stop"); onClicked: panel.svc.rpc("playback.stop_local") }

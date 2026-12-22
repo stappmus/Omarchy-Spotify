@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "spotify-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "spotify-daemon"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "spotify-providers"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "bytes",

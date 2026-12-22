@@ -281,6 +281,23 @@ FocusScope {
                     }
                 }
                 RowLayout {
+                    visible: app.svc.signedIn && app.svc.backend.updateAvailable && !app.svc.backend.installing
+                    Label {
+                        Layout.fillWidth: true
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                        color: C.Color.accent
+                        text: app.svc.t("updateBanner")
+                            .arg(app.svc.system.backend_version || "")
+                            .arg(app.svc.manifest && app.svc.manifest.version ? app.svc.manifest.version : "")
+                    }
+                    ControlButton {
+                        selected: true
+                        label: app.svc.t("updateNow")
+                        onClicked: app.svc.installOrUpdateRuntime()
+                    }
+                }
+                RowLayout {
                     visible: !!app.status
                     Label {
                         Layout.fillWidth: true

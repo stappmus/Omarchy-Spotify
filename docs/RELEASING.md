@@ -6,8 +6,9 @@ otherwise unproven binary as provenance.
 
 ## Prepare the source snapshot
 
-1. Update `manifest.json`, `backend/Cargo.toml`, `backend/Cargo.lock`, and the
-   changelog together.
+1. Update `manifest.json`, `backend/Cargo.toml`, `backend/Cargo.lock`,
+   `qml/core/Protocol.qml`, `tests/qml/tst_Protocol.qml`, and `CHANGELOG.md`
+   together.
 2. Run `bash packaging/scripts/test.sh` and a locked release build.
 3. Commit and push the reviewed source. The release commit must be clean.
 4. Create `v<manifest version>` at that exact commit and push the tag. Never
@@ -29,8 +30,8 @@ GitHub's attestation to all of the following:
 - a GitHub-hosted runner.
 
 The installer enforces that policy with `gh attestation verify`. If any check is
-unavailable or fails, it never installs the download; it uses a locked local
-source build or the packaged spotifyd fallback.
+unavailable or fails, it never installs or executes the download; it falls back
+automatically to a locked local source build.
 
 After both release assets and their attestations are available, submit the exact
 release commit in a new marketplace Verify ticket. Include the workflow run and

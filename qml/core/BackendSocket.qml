@@ -10,12 +10,17 @@ Item {
     readonly property alias client: protocol
     readonly property var activeSocket: socketLoader.item
     property bool connecting: false
+    property bool installing: false
+    property bool installWasSetup: false
+    property bool updateAvailable: false
     property bool setupNeeded: false
     property string setupStatus: ""
+    property string installError: ""
+    signal installFailed()
     readonly property string runtime: decodeURIComponent(String(Qt.resolvedUrl("../../packaging/scripts/runtime.sh")).replace(/^file:\/\//, ""))
 
     function wake() {
-        if (protocol.connected || connecting) return
+        if (protocol.connected || connecting || installing) return
         protocol.backoff.stop()
         protocol.suspended = false
         protocol.retries = 0
@@ -23,6 +28,18 @@ Item {
         connecting = true
         if (overridePath) connectNow()
         else starter.running = true
+    }
+
+    function installRuntime() {
+        if (installing || installer.running) return
+        installWasSetup = setupNeeded || !protocol.connected
+        protocol.suspended = true
+        protocol.backoff.stop()
+        disconnectSocket()
+        installing = true
+        installError = ""
+        setupStatus = ""
+        installer.running = true
     }
 
     // A failed connect leaves Quickshell's Socket holding a dead QLocalSocket;
@@ -49,7 +66,34 @@ Item {
     Process {
         id: checker
         command: ["bash", root.runtime, "check"]
-        onExited: code => root.setupStatus = code === 0 ? "runtimeReady" : "runtimeMissing"
+        onExited: code => {
+            root.setupStatus = code === 0 ? "runtimeReady" : code === 3 ? "runtimeOutdated" : "runtimeMissing"
+            if (code === 3) root.updateAvailable = true
+            else if (code === 0) root.updateAvailable = false
+        }
+    }
+
+    Process {
+        id: installer
+        command: ["bash", root.runtime, "install"]
+        onExited: code => {
+            root.installing = false
+            if (code === 0) {
+                root.installError = ""
+                root.updateAvailable = false
+                root.setupNeeded = false
+                root.setupStatus = ""
+                root.wake()
+            } else {
+                root.installError = "installFailed"
+                if (root.installWasSetup) {
+                    root.setupNeeded = true
+                    root.check()
+                }
+                root.installFailed()
+                if (!root.installWasSetup) root.wake()
+            }
+        }
     }
 
     Process {
@@ -60,6 +104,7 @@ Item {
             else {
                 root.connecting = false
                 root.setupNeeded = true
+                root.check()
             }
         }
     }
@@ -76,6 +121,7 @@ Item {
         onExhausted: {
             root.disconnectSocket()
             root.setupNeeded = true
+            root.check()
         }
         onFault: code => {
             root.disconnectSocket()

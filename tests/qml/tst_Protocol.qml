@@ -38,7 +38,7 @@ TestCase {
         wire.receive(JSON.stringify({type:"event", v:2, event:name, revision:rev, data:data || {}}))
     }
     function test_envelope() {
-        compare(last(), {v:2,id:1,method:"system.hello",params:{client_name:"omarchy-shell",client_version:"2.0.0",surfaces_visible:true}})
+        compare(last(), {v:2,id:1,method:"system.hello",params:{client_name:"omarchy-shell",client_version:"2.0.1",surfaces_visible:true}})
         verify(sent[0].endsWith("\n"))
         sync(9)
         compare(last().method, "system.set_demand")

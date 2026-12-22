@@ -83,6 +83,17 @@ Item {
         copy("bash " + Commons.Util.shellQuote(transport.runtime) + " install")
     }
 
+    function installOrUpdateRuntime() {
+        tell("")
+        transport.installRuntime()
+    }
+
+    function checkBackendVersion() {
+        let expected = manifest && manifest.version ? String(manifest.version) : ""
+        let running = system && system.backend_version ? String(system.backend_version) : ""
+        transport.updateAvailable = !!(expected && running && running !== expected)
+    }
+
     function openPairing() {
         if (/^https:\/\/([a-z0-9-]+\.)*spotify\.com\//i.test(auth.pairing_url || ""))
             Qt.openUrlExternally(auth.pairing_url)
@@ -116,6 +127,9 @@ Item {
                 root.deferred = []
                 root.loginBusy = root.editingPlaylist = false
             }
+        }
+        onInstallFailed: {
+            if (!setupNeeded) root.tell(root.t("installFailed"), "install_failed")
         }
     }
 
@@ -169,6 +183,7 @@ Item {
     function acceptSnapshot(data) {
         hint = ({})
         system = data.system
+        checkBackendVersion()
         acceptAuth(data.auth)
         receiver = data.receiver
         playback = data.playback
@@ -189,7 +204,7 @@ Item {
         case "playback.changed": playback = data; break
         case "devices.changed": devices = data.devices; break
         case "receiver.changed": receiver = data; break
-        case "system.changed": system = data; break
+        case "system.changed": system = data; checkBackendVersion(); break
         case "sleep.changed": sleep = data; break
         case "queue.changed": queue = data; break
         case "library.saved_changed": mergeSaved(data.saved); break
@@ -330,7 +345,10 @@ Item {
         }
         configure(settings)
     }
-    onManifestChanged: if (manifest) readSettings()
+    onManifestChanged: {
+        if (manifest) readSettings()
+        checkBackendVersion()
+    }
     onShellChanged: if (shell) readSettings()
     Component.onCompleted: readSettings()
     Connections {

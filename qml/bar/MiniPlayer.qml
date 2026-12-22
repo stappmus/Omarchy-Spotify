@@ -15,6 +15,7 @@ FocusScope {
     implicitHeight: (help ? C.Style.space(288) : menu ? options.implicitHeight
         : svc.signedIn ? controls.implicitHeight : login.implicitHeight + C.Style.space(40))
         + (message.visible ? message.implicitHeight + 6 : 0)
+        + (updateBar.visible ? updateBar.implicitHeight + 6 : 0)
     clip: true
     ActionRegistry {
         id: shortcuts
@@ -60,6 +61,23 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         spacing: 6
+        RowLayout {
+            id: updateBar
+            visible: card.svc.signedIn && card.svc.backend.updateAvailable && !card.svc.backend.installing
+            Layout.fillWidth: true
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                maximumLineCount: 1
+                color: C.Color.accent
+                text: card.svc.t("runtimeOutdatedShort")
+            }
+            ControlButton {
+                selected: true
+                label: card.svc.t("updateShort")
+                onClicked: card.svc.installOrUpdateRuntime()
+            }
+        }
         Label {
             id: message
             Layout.fillWidth: true

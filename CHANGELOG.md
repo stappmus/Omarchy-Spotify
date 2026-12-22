@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1 (2026-12-22)
+
+- Add one-click **Set up & continue** / **Update & continue** directly in the
+  mini-player, full player, and Settings so first-time installs, v1-to-v2
+  upgrades, and future backend updates no longer require manually running a
+  terminal command.
+- Download attested prebuilt GitHub Release binaries (`x86_64` and `aarch64`)
+  in `packaging/scripts/runtime.sh install` after verifying SHA-256 checksums
+  and GitHub build provenance (`gh attestation verify` bound to the release tag,
+  workflow identity, commit digest, and GitHub-hosted runners), falling back
+  automatically to a locked local Cargo build whenever an attested release is
+  unavailable or local backend sources differ.
+- Automatically stop and remove legacy v1 `omarchy-spotifyd.service` units and
+  lingering session workers during runtime installation, and detect running
+  backend version mismatches against `manifest.json` in both `runtime.sh check`
+  and the live UI.
+
 ## 2.0.0 (2026-12-22)
 
 - Rebuild the native backend as a three-crate Rust workspace (`spotify-core`,
