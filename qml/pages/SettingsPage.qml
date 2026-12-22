@@ -19,7 +19,7 @@ Flickable {
     ColumnLayout {
         id: form
         width: panel.width - 16
-        spacing: 6
+        spacing: 8
         RowLayout {
             Label { Layout.fillWidth: true; text: panel.svc.auth.display_name || panel.svc.auth.username || ""; font.bold: true }
             ControlButton { label: panel.svc.t("logout"); onClicked: panel.svc.authenticate("logout") }
@@ -33,7 +33,11 @@ Flickable {
                 readonly property string key: modelData.option.key
                 readonly property var value: row.page.svc.settings[key] === undefined ? modelData.option.defaultValue : row.page.svc.settings[key]
                 readonly property var choices: modelData.option.options || []
+                readonly property bool isToggle: row.choices.length === 2
+                    && row.choices.indexOf("On") >= 0 && row.choices.indexOf("Off") >= 0
+                readonly property bool isDropdown: row.choices.length > 0 && !row.isToggle
                 Layout.fillWidth: true
+                spacing: 10
                 Label {
                     Layout.fillWidth: true
                     id: optionName
@@ -41,14 +45,20 @@ Flickable {
                     HoverHandler { id: hover }
                     Tip { visible: hover.hovered && !!message; message: row.modelData.option.description || optionName.text }
                 }
-                ControlButton {
-                    visible: !!row.choices.length
-                    Layout.preferredWidth: Math.min(row.page.width * 0.48, 210)
-                    label: row.page.svc.t(String(row.value))
-                    selected: row.value === "On"
-                    icon: row.choices.length > 2 ? "󰑓" : row.value === "On" ? "󰔡" : "󰨙"
+                Ui.ToggleSwitch {
+                    visible: row.isToggle
+                    checked: row.value === "On"
                     onActiveFocusChanged: row.page.reveal(this)
-                    onClicked: row.page.svc.persist(row.key, row.choices[(row.choices.indexOf(row.value) + 1) % row.choices.length])
+                    onToggled: row.page.svc.persist(row.key, row.value === "On" ? "Off" : "On")
+                }
+                Ui.Dropdown {
+                    visible: row.isDropdown
+                    Layout.preferredWidth: Math.min(row.page.width * 0.48, 210)
+                    showLabel: false
+                    value: String(row.value)
+                    options: row.choices.map(c => ({ value: String(c), label: row.page.svc.t(String(c)) }))
+                    onActiveFocusChanged: row.page.reveal(this)
+                    onChanged: next => row.page.svc.persist(row.key, next)
                 }
                 Ui.TextField {
                     visible: !row.choices.length
