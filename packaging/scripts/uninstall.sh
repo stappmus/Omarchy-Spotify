@@ -21,9 +21,14 @@ safe_remove_dir() {
 }
 
 # 1. Stop socket first so no reconnecting client can reactivate the daemon.
-systemctl --user stop omarchy-spotify.socket 2>/dev/null || true
-systemctl --user stop omarchy-spotify.service omarchy-spotifyd.service 2>/dev/null || true
-systemctl --user disable omarchy-spotify.socket omarchy-spotify.service omarchy-spotifyd.service 2>/dev/null || true
+# Stop and disable each unit individually because systemctl aborts if any
+# listed unit does not exist.
+for unit in omarchy-spotify.socket omarchy-spotify.service omarchy-spotifyd.service; do
+  systemctl --user stop "$unit" 2>/dev/null || true
+done
+for unit in omarchy-spotify.socket omarchy-spotify.service omarchy-spotifyd.service; do
+  systemctl --user disable "$unit" 2>/dev/null || true
+done
 
 if systemctl --user is-active --quiet omarchy-spotify.service 2>/dev/null; then
   echo "Warning: omarchy-spotify.service is still active; waiting briefly..." >&2

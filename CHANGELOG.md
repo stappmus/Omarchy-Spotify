@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.2 (2026-12-22)
+
+- Stop systemd user units individually in `packaging/scripts/runtime.sh` and
+  `packaging/scripts/uninstall.sh` so a missing legacy `omarchy-spotifyd.service`
+  unit cannot prevent `omarchy-spotify.socket` and `omarchy-spotify.service`
+  from stopping cleanly during upgrades or uninstall.
+- Pin `Validate plugin` CI to Omarchy 4.6 (`4d0085be342243ad8c67a902b73c50ffe05d8b87`)
+  so `omarchy plugin validate` runs in CI.
+
 ## 2.0.1 (2026-12-22)
 
 - Add one-click **Set up & continue** / **Update & continue** directly in the

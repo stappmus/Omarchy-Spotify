@@ -27,7 +27,7 @@ jobs:
       - name: Install supported Omarchy source and Rust toolchain
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/omacom/omarchy.git /usr/share/omarchy
-          git -C /usr/share/omarchy checkout f4378f0de5b44d331ee943746a97872b718a6c18
+          git -C /usr/share/omarchy checkout 4d0085be342243ad8c67a902b73c50ffe05d8b87
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.100.1
           echo '/usr/share/omarchy/bin' >> "$GITHUB_PATH"

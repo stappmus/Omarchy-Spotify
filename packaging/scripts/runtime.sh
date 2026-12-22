@@ -52,8 +52,13 @@ install_units() {
 
 stop_legacy_and_current() {
   # Stop any legacy v1 session worker or unit cleanly before swapping binaries.
+  # Stop each unit individually: systemctl aborts the whole command if any
+  # listed unit does not exist.
   pkill -TERM -f '[o]marchy-spotify-backend session' 2>/dev/null || true
-  systemctl --user stop omarchy-spotify.socket omarchy-spotify.service omarchy-spotifyd.service 2>/dev/null || true
+  local unit
+  for unit in omarchy-spotify.socket omarchy-spotify.service omarchy-spotifyd.service; do
+    systemctl --user stop "$unit" 2>/dev/null || true
+  done
   systemctl --user disable omarchy-spotifyd.service 2>/dev/null || true
   rm -f -- "$unit_dir/omarchy-spotifyd.service"
 }
@@ -224,7 +229,8 @@ case "${1:-check}" in
     systemctl --user start omarchy-spotify.socket
     ;;
   stop)
-    systemctl --user stop omarchy-spotify.socket omarchy-spotify.service 2>/dev/null || true
+    systemctl --user stop omarchy-spotify.socket 2>/dev/null || true
+    systemctl --user stop omarchy-spotify.service 2>/dev/null || true
     ;;
   *)
     echo "Usage: $0 {check|install|start-socket|stop}" >&2
