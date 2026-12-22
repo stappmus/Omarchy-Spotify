@@ -87,7 +87,7 @@ Item {
         id: socketComponent
         Socket {
             path: root.socketPath
-            connected: true
+            connected: false
             parser: SplitParser {
                 splitMarker: "\n"
                 onRead: data => {
@@ -111,5 +111,6 @@ Item {
         id: socketLoader
         active: false
         sourceComponent: socketComponent
+        onLoaded: if (item) item.connected = true
     }
 }
