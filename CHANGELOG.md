@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.0 (2026-12-22)
+
+- Rebuild the native backend as a three-crate Rust workspace (`spotify-core`,
+  `spotify-providers`, `spotify-daemon`) speaking versioned NDJSON Protocol v2
+  over a private same-UID Unix socket (`SO_PEERCRED` verified, 1 MiB bounded
+  framing).
+- Add systemd user socket activation (`omarchy-spotify.socket` and
+  `omarchy-spotify.service`) with Automatic observation mode by default: zero
+  idle background processes when closed and not playing, waking automatically
+  on interaction (~22 MiB RAM while connected and browsing).
+- Isolate local PulseAudio/PipeWire decoding into a separate same-binary
+  `audio-worker` child process spawned only during local playback, reclaiming
+  100% of decoder and audio memory on stop or idle sleep.
+- Isolate Spotify Premium entitlement verification in a short-lived
+  `auth-probe` child process so non-Premium accounts never terminate the main
+  daemon, and distinguish offline/delayed entitlement checks from confirmed
+  non-Premium accounts.
+- Replace playback and device polling with push-driven Spotify Connect dealer
+  updates and an authoritative `PlaybackCoordinator` publishing per-action
+  capabilities (`local`, `lan`, `connect`, `unavailable`) and staged transfer
+  progress.
+- Add a single `0600` XDG state credential vault (`O_NOFOLLOW` + `fstat`
+  verified) with automatic one-time migration from v1.1 credentials, removing
+  legacy `spotifyd` fallback and Developer-app OAuth PKCE code.
+- Harden LAN/Sonos activation and control: pass credentials strictly over
+  private stdin JSON, remove plaintext bearer-token LAN fallback, run Sonos
+  UPnP commands through per-device actor queues, fix seek units to seconds, and
+  support all six Sonos play modes including `SHUFFLE_REPEAT_ONE`.
+- Rebuild the QML UI modularly (~3,700 LOC) using native Omarchy shell controls
+  (`Ui.ToggleSwitch`, `Ui.Dropdown`, `Ui.TextField`) and theme tokens, with a
+  unified `ActionRegistry`, `--mock` daemon mode, and 58 automated Rust + Qt
+  Quick tests.
+
 ## 1.1.0 (2026-11-13)
 
 - Replace mandatory personal Developer apps and separate playback grants with

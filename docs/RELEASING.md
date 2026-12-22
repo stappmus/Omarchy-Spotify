@@ -8,13 +8,13 @@ otherwise unproven binary as provenance.
 
 1. Update `manifest.json`, `backend/Cargo.toml`, `backend/Cargo.lock`, and the
    changelog together.
-2. Run `./scripts/test.sh` and a locked release build.
+2. Run `bash packaging/scripts/test.sh` and a locked release build.
 3. Commit and push the reviewed source. The release commit must be clean.
 4. Create `v<manifest version>` at that exact commit and push the tag. Never
    move or reuse a release tag; fix a failed release forward with a new version.
 
 The tag starts `.github/workflows/release-backend.yml`. Native GitHub-hosted
-x86_64 and aarch64 runners build `Cargo.lock` with Rust 1.97.1. Every action is
+x86_64 and aarch64 runners build `Cargo.lock` with Rust 1.100.1. Every action is
 pinned to an immutable commit. The workflow attests each raw executable before
 publishing it with `SHA256SUMS` in the matching GitHub release.
 

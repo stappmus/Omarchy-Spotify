@@ -3,7 +3,9 @@
 **Spotify in Quickshell—not Chromium.**
 
 Omarchy Spotify brings the Spotify experience you already know into a fast,
-beautiful Omarchy plugin. It uses about **60 MB of RAM** instead of roughly
+beautiful Omarchy plugin. It uses **0 MB of RAM while idle** (socket-activated
+on demand) and about **22 MB while browsing** (with local audio playback
+isolated into a separate worker that stops when idle) instead of roughly
 **950 MB** for the Spotify desktop client, follows your active Omarchy theme,
 and keeps your music close with an integrated mini player.
 
@@ -134,15 +136,22 @@ omarchy shell -q quickshell.spotify.player volumeDown
 Each step is 5%, the same as Ctrl+Up / Ctrl+Down. This changes Spotify's own
 volume, including speakers, not the computer's output level.
 
-Click the Spotify icon on the left side of the bar. The mini-player asks you
-to **Set up and continue**, then Spotify sign-in finishes in your browser. You
-can move the widget later with Omarchy's bar controls.
+Click the Spotify icon on the left side of the bar. If the native backend is
+not installed yet, run the bundled installer once (or copy the command from the
+setup prompt):
 
-Local playback installs an exact-version backend only after its GitHub build
-provenance matches this plugin version's tag and the checkout's backend inputs
-still match that tagged source. If verification is unavailable, setup builds
-the locked Rust source locally. The native backend is required for account sign-in;
-setup never reports a playback-only fallback as a complete installation.
+```bash
+bash "$HOME/.config/omarchy/plugins/quickshell.spotify/packaging/scripts/runtime.sh" install
+```
+
+Then choose **Log in with Spotify** to finish sign-in in your browser. You can
+move the widget later with Omarchy's bar controls.
+
+The native backend installs the `omarchy-spotify.socket` and
+`omarchy-spotify.service` user units so the daemon starts on demand and suspends
+back to 0 MB when idle. External build/runtime dependencies are Cargo/Rust,
+`libpulse`, `openssl`, `pkg-config`, and (optionally) `avahi` + `python3` for
+LAN/Sonos speaker discovery and activation.
 
 ## Log in with Spotify
 
@@ -170,33 +179,15 @@ new code.
 Run the bundled uninstaller from outside the plugin directory:
 
 ```bash
-cd "$HOME" && "$HOME/.config/omarchy/plugins/quickshell.spotify/scripts/uninstall.sh"
-```
-
-It disables and removes the plugin, stops and removes both user services,
-restarts the shell, and deletes all plugin-owned configuration, cached audio,
-backend build files, installed binaries, playback state, runtime sockets, old
-configuration backups, and matching GNOME Keyring entries.
-
-If you prefer to inspect and paste the main steps individually:
-
-```bash
-plugin_dir="$HOME/.config/omarchy/plugins/quickshell.spotify"
-cd "$HOME"
+cd "$HOME" && bash "$HOME/.config/omarchy/plugins/quickshell.spotify/packaging/scripts/uninstall.sh"
 omarchy plugin disable quickshell.spotify 2>/dev/null || true
-"$plugin_dir/scripts/remove-runtime.sh" --purge
 omarchy plugin remove quickshell.spotify --yes
 omarchy restart shell
 ```
 
-The cleanup deliberately leaves unrelated software alone. A source checkout
-outside Omarchy's plugin directory, separate plugins such as Omasing, and the
-`spotifyd` package remain in place. If this plugin was the only reason you
-installed the fallback package, remove it with:
-
-```bash
-omarchy pkg drop spotifyd
-```
+It stops the user socket and service, removes the installed binary, LAN helper,
+systemd user units, runtime sockets, caches, and plugin-owned state. Unrelated
+software such as Omasing or `spotifyd` is left untouched.
 
 Very old installation instructions may also have added a custom Hyprland
 shortcut. The uninstaller reports any such references without rewriting your
@@ -227,10 +218,12 @@ used again.
 - Choose up to 320 kbps for local playback.
 
 Your Spotify password is entered only on Spotify's own page. Omarchy Spotify
-stores your saved session in GNOME Keyring and clears it when you log out.
+stores your reusable session privately (`0600`) under
+`$XDG_STATE_HOME/omarchy-spotify/credentials.json` and clears it when you log
+out.
 
-Want the details? Read the [technical notes](docs/TECHNICAL.md) or see the
-[memory benchmark](docs/BENCHMARK.md).
+Want the details? Read the [Protocol v2 contract](docs/protocol-v2.md) or the
+[technical notes](docs/TECHNICAL.md).
 
 Omarchy Spotify is an independent project and is not affiliated with Spotify.
 Spotify is a trademark of Spotify AB.

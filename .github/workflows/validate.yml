@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Install snapshot dependencies
         run: |
-          echo 'Server = https://archive.archlinux.org/repos/2026/09/07/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+          echo 'Server = https://archive.archlinux.org/repos/2026/12/20/$repo/os/$arch' > /etc/pacman.d/mirrorlist
           pacman -Syyuu --noconfirm
           pacman -S --needed --noconfirm git jq ripgrep python qt6-declarative quickshell libpulse openssl pkgconf rustup dbus socat xdg-utils avahi libgcrypt
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -26,10 +26,10 @@ jobs:
           persist-credentials: false
       - name: Install supported Omarchy source and Rust toolchain
         run: |
-          git clone --filter=blob:none --no-checkout https://github.com/basecamp/omarchy.git /usr/share/omarchy
-          git -C /usr/share/omarchy checkout 97a86af116b71ffd6b6dd0afc27cdefce5cacee2
-          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.97.1
+          git clone --filter=blob:none --no-checkout https://github.com/omacom/omarchy.git /usr/share/omarchy
+          git -C /usr/share/omarchy checkout f4378f0de5b44d331ee943746a97872b718a6c18
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.100.1
           echo '/usr/share/omarchy/bin' >> "$GITHUB_PATH"
           echo '/usr/lib/qt6/bin' >> "$GITHUB_PATH"
       - name: Validate the exact checkout
@@ -38,4 +38,4 @@ jobs:
           mkdir -p /tmp/spotify-runtime
           chmod 700 /tmp/spotify-runtime
           export XDG_RUNTIME_DIR=/tmp/spotify-runtime
-          bash scripts/test.sh
+          bash packaging/scripts/test.sh
