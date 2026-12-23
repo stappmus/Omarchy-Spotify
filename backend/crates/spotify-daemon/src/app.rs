@@ -819,11 +819,13 @@ impl AppController {
         &self,
         expected_gen: Option<u64>,
     ) -> Result<u64, ApiError> {
+        // Ensure the underlying Spotify AP session is live (transparently
+        // reconnecting if Spotify reset an idle AP socket) before spawning
+        // or reusing the local audio receiver.
+        let (session, session_gen) = self.require_session(expected_gen).await?;
         let (cfg, auth_epoch, account_gen) = {
             let mut st = self.inner.lock().await;
-            if let Some(gen_id) = expected_gen
-                && gen_id != st.auth.account_gen
-            {
+            if st.auth.account_gen != session_gen {
                 return Err(ApiError::new(
                     ErrorCode::StaleAccount,
                     "Account changed; discarding stale request.",
@@ -832,9 +834,6 @@ impl AppController {
             if self.worker.is_ready() && st.active_worker_gen == self.worker.current_gen() {
                 return Ok(st.active_worker_gen);
             }
-            let session = st.account_session.clone().ok_or_else(|| {
-                ApiError::new(ErrorCode::Unauthenticated, "Log in to Spotify first.")
-            })?;
             st.coordinator.receiver.explicitly_stopped = false;
             (
                 WorkerStartConfig {
@@ -923,6 +922,17 @@ impl AppController {
                         if evt_gen == st.active_worker_gen {
                             st.active_worker_gen = 0;
                         }
+                    }
+                    // If SessionDisconnected already transitioned the receiver
+                    // into automatic recovery, don't clobber Recovering with a
+                    // transient worker_disconnected error banner.
+                    if lifecycle == ReceiverLifecycle::Error
+                        && error_code == "worker_disconnected"
+                        && st.coordinator.receiver.lifecycle == ReceiverLifecycle::Recovering
+                    {
+                        self.publish_devices(&st);
+                        self.publish_playback(&st);
+                        continue;
                     }
                     st.coordinator
                         .apply_receiver_lifecycle(lifecycle, error_code, error_message);
@@ -1065,6 +1075,8 @@ impl AppController {
                                 "receiver.changed",
                                 serde_json::to_value(&st.coordinator.receiver).unwrap(),
                             );
+                            self.publish_devices(&st);
+                            self.publish_playback(&st);
                             Some((st.auth_epoch, st.auth.account_gen))
                         } else {
                             st.coordinator.apply_receiver_lifecycle(
@@ -1077,6 +1089,8 @@ impl AppController {
                                 "receiver.changed",
                                 serde_json::to_value(&st.coordinator.receiver).unwrap(),
                             );
+                            self.publish_devices(&st);
+                            self.publish_playback(&st);
                             None
                         }
                     };

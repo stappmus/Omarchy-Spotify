@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.2 (2026-12-23)
+
+- Clear stale `has_loaded_media` state on receiver `Error` and `Recovering`
+  transitions while keeping `resume_preview` intact, so clicking Play/Resume
+  after a Spotify AP reset seamlessly resumes the paused track at its saved
+  position instead of sending a no-op `Play` to a fresh receiver.
+- Ensure `ensure_local_worker_started` revalidates/reconnects the Spotify AP
+  session before starting a recovered local receiver, and clear transient
+  `worker_disconnected` banners once recovery succeeds.
+
 ## 2.1.1 (2026-12-23)
 
 - Transparently reconnect closed or idle-expired Spotify AP sessions in

@@ -433,7 +433,10 @@ impl PlaybackCoordinator {
         self.receiver.lifecycle = lifecycle;
         self.receiver.error_code = error_code.clone();
         self.receiver.error_message = error_message.clone();
-        if lifecycle == ReceiverLifecycle::Stopped {
+        if matches!(
+            lifecycle,
+            ReceiverLifecycle::Stopped | ReceiverLifecycle::Error | ReceiverLifecycle::Recovering
+        ) {
             self.receiver.has_loaded_media = false;
             self.local.status = PlaybackStatus::Idle;
             self.local.item = None;
@@ -442,6 +445,15 @@ impl PlaybackCoordinator {
             self.local.duration_ms = 0;
             self.local.has_loaded_media = false;
             self.volume.cancel_pending();
+        }
+        if lifecycle == ReceiverLifecycle::Ready
+            && matches!(
+                self.last_error_code.as_str(),
+                "worker_disconnected" | "receiver_error"
+            )
+        {
+            self.last_error_code.clear();
+            self.last_error_message.clear();
         }
         if !error_code.is_empty() {
             self.last_error_code = error_code;
@@ -1066,5 +1078,64 @@ mod tests {
         let snap = coord.snapshot();
         assert_eq!(snap.status, PlaybackStatus::Error);
         assert_eq!(snap.error_code, "audio_key_unavailable");
+    }
+
+    #[test]
+    fn receiver_disconnect_clears_loaded_media_preserves_resume_and_clears_error_on_ready() {
+        let mut coord = PlaybackCoordinator::new("local-1".into(), "Omarchy".into(), 320);
+        coord.apply_receiver_lifecycle(ReceiverLifecycle::Ready, String::new(), String::new());
+        coord.apply_local_observation(LocalPlaybackObservation {
+            status: PlaybackStatus::Paused,
+            item: Some(MediaItem {
+                uri: "spotify:track:2LD2gT7gwAurzdQDQtILds".into(),
+                name: "Test Song".into(),
+                duration_ms: 210_000,
+                ..Default::default()
+            }),
+            position_ms: 42_500,
+            duration_ms: 210_000,
+            has_loaded_media: true,
+            ..Default::default()
+        });
+        assert!(coord.receiver.has_loaded_media);
+        assert_eq!(
+            coord
+                .resume_preview
+                .as_ref()
+                .map(|r| (r.uri.as_str(), r.position_ms)),
+            Some(("spotify:track:2LD2gT7gwAurzdQDQtILds", 42_500))
+        );
+
+        // AP disconnect puts the receiver into Recovering or Error:
+        // has_loaded_media must clear so Play reloads from resume_preview,
+        // and resume_preview must stay intact.
+        coord.apply_receiver_lifecycle(
+            ReceiverLifecycle::Error,
+            "worker_disconnected".into(),
+            "Spotify AP connection closed".into(),
+        );
+        assert!(!coord.receiver.has_loaded_media);
+        assert_eq!(coord.local.status, PlaybackStatus::Idle);
+        assert_eq!(
+            coord
+                .resume_preview
+                .as_ref()
+                .map(|r| (r.uri.as_str(), r.position_ms)),
+            Some(("spotify:track:2LD2gT7gwAurzdQDQtILds", 42_500))
+        );
+        assert_eq!(coord.snapshot().error_code, "worker_disconnected");
+
+        // Once the recovered worker comes back Ready, the stale transient
+        // disconnect error must clear automatically.
+        coord.apply_receiver_lifecycle(ReceiverLifecycle::Ready, String::new(), String::new());
+        let snap = coord.snapshot();
+        assert!(snap.error_code.is_empty());
+        assert!(snap.error_message.is_empty());
+        assert_eq!(
+            snap.resume_preview
+                .as_ref()
+                .map(|r| (r.uri.as_str(), r.position_ms)),
+            Some(("spotify:track:2LD2gT7gwAurzdQDQtILds", 42_500))
+        );
     }
 }

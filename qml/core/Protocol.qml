@@ -37,7 +37,7 @@ QtObject {
         if (syncing || !connected || suspended) return
         ready = false
         syncing = request(hello ? "system.hello" : "system.get_snapshot", hello
-            ? {client_name: "omarchy-shell", client_version: "2.1.1", surfaces_visible: surfacesVisible} : {},
+            ? {client_name: "omarchy-shell", client_version: "2.1.2", surfaces_visible: surfacesVisible} : {},
             function(result, error) {
                 root.syncing = 0
                 if (error || !result || !result.snapshot || !result.snapshot.auth || !(result.revision >= 0)) {
