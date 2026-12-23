@@ -2569,6 +2569,7 @@ async fn run_receiver_actor(
     let mut conn_rx = dealer.subscribe_connection_ids();
     let mut cluster_rx = dealer.subscribe_clusters();
     let mut closed_rx = dealer.closed_receiver();
+    let mut ap_closed_rx = session.ap_closed_receiver();
 
     let confirmed_active = Arc::new(AtomicBool::new(false));
     let (put_tx, put_rx) = watch::channel::<Option<PendingPutState>>(None);
@@ -2663,6 +2664,14 @@ async fn run_receiver_actor(
                 if res.is_err() || *closed_rx.borrow() {
                     let _ = evt_tx.send(NativePlayerEvent::Disconnected {
                         reason: "Spotify dealer disconnected".into(),
+                    });
+                    break;
+                }
+            }
+            res = ap_closed_rx.changed() => {
+                if res.is_err() || *ap_closed_rx.borrow() {
+                    let _ = evt_tx.send(NativePlayerEvent::Disconnected {
+                        reason: "Spotify AP connection closed".into(),
                     });
                     break;
                 }

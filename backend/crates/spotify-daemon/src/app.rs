@@ -88,6 +88,7 @@ pub struct AppController {
     auth_op_lock: Arc<Mutex<()>>,
     connect_volume_lock: Arc<Mutex<()>>,
     inner: Arc<Mutex<InnerState>>,
+    self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
 }
 
 impl AppController {
@@ -173,7 +174,9 @@ impl AppController {
             auth_op_lock: Arc::new(Mutex::new(())),
             connect_volume_lock: Arc::new(Mutex::new(())),
             inner,
+            self_weak: std::sync::OnceLock::new(),
         });
+        let _ = controller.self_weak.set(Arc::downgrade(&controller));
 
         let _ = controller.write_bootstrap_sync(has_creds, &config, "", resume_preview);
 
@@ -273,21 +276,132 @@ impl AppController {
         &self,
         expected_gen: Option<u64>,
     ) -> Result<(Arc<SpotifySession>, u64), ApiError> {
-        let st = self.inner.lock().await;
-        if let Some(gen_id) = expected_gen
-            && gen_id != st.auth.account_gen
-        {
-            return Err(ApiError::new(
-                ErrorCode::StaleAccount,
-                "Account changed; discarding stale request.",
-            ));
+        let needs_reconnect = {
+            let st = self.inner.lock().await;
+            if let Some(gen_id) = expected_gen
+                && gen_id != st.auth.account_gen
+            {
+                return Err(ApiError::new(
+                    ErrorCode::StaleAccount,
+                    "Account changed; discarding stale request.",
+                ));
+            }
+            match st.account_session.as_ref() {
+                Some(sess) if sess.is_valid() => {
+                    return Ok((Arc::clone(sess), st.auth.account_gen));
+                }
+                Some(_)
+                    if st.auth.status == AuthStatus::Connected
+                        && st.stored_credentials.is_some() =>
+                {
+                    Some(st.auth.account_gen)
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(account_gen) = needs_reconnect {
+            let sess = self.reconnect_dead_session(account_gen).await?;
+            return Ok((sess, account_gen));
         }
-        match st.account_session.as_ref() {
-            Some(sess) if sess.is_valid() => Ok((Arc::clone(sess), st.auth.account_gen)),
-            _ => Err(ApiError::new(
-                ErrorCode::Unauthenticated,
-                "Log in to Spotify first.",
-            )),
+
+        Err(ApiError::new(
+            ErrorCode::Unauthenticated,
+            "Log in to Spotify first.",
+        ))
+    }
+
+    /// Transparently re-establishes an expired/closed Spotify AP session using
+    /// saved credentials while preserving the current `account_gen`, so sleep,
+    /// idle AP closes, or brief Wi-Fi drops never trigger spurious "Log in to
+    /// Spotify first." errors.
+    async fn reconnect_dead_session(
+        &self,
+        account_gen: u64,
+    ) -> Result<Arc<SpotifySession>, ApiError> {
+        let _auth_lock = self.auth_op_lock.lock().await;
+        let (stored, device_id, epoch) = {
+            let st = self.inner.lock().await;
+            if st.auth.account_gen != account_gen {
+                return Err(ApiError::new(
+                    ErrorCode::StaleAccount,
+                    "Account changed; discarding stale request.",
+                ));
+            }
+            if let Some(sess) = st.account_session.as_ref()
+                && sess.is_valid()
+            {
+                return Ok(Arc::clone(sess));
+            }
+            let Some(creds) = st.stored_credentials.clone() else {
+                return Err(ApiError::new(
+                    ErrorCode::Unauthenticated,
+                    "Log in to Spotify first.",
+                ));
+            };
+            (
+                creds,
+                st.coordinator.receiver.device_id.clone(),
+                st.auth_epoch,
+            )
+        };
+
+        log::info!("Spotify AP session closed; reconnecting transparently");
+        match SpotifySession::connect_stored(&stored, device_id).await {
+            Ok(new_session) => {
+                let worker_was_running = self.worker.is_running();
+                let old_session = {
+                    let mut st = self.inner.lock().await;
+                    if st.auth_epoch != epoch || st.auth.account_gen != account_gen {
+                        new_session.shutdown();
+                        return Err(ApiError::new(
+                            ErrorCode::StaleAccount,
+                            "Account changed; discarding stale request.",
+                        ));
+                    }
+                    if let Some(prev) = st.observer_task.take() {
+                        prev.abort();
+                    }
+                    let old = st.account_session.replace(Arc::clone(&new_session));
+                    st.auth.status = AuthStatus::Connected;
+                    st.auth.error_code.clear();
+                    st.auth.error_message.clear();
+                    old
+                };
+                if let Some(old) = old_session {
+                    old.shutdown();
+                }
+                if worker_was_running {
+                    // Stop the old receiver bound to the dead session so the next
+                    // playback action starts cleanly on the fresh AP session.
+                    self.worker.stop().await;
+                }
+                if let Some(ctrl) = self.self_weak.get().and_then(|w| w.upgrade()) {
+                    let sess_obs = Arc::clone(&new_session);
+                    let obs_handle = tokio::spawn(ctrl.run_connect_observer(sess_obs, account_gen))
+                        .abort_handle();
+                    let mut st = self.inner.lock().await;
+                    if st.auth_epoch == epoch && st.auth.account_gen == account_gen {
+                        st.observer_task = Some(obs_handle);
+                    } else {
+                        obs_handle.abort();
+                    }
+                }
+                log::info!("Spotify AP session reconnected transparently");
+                Ok(new_session)
+            }
+            Err(err @ (SessionConnectError::NoLogin | SessionConnectError::NotPremium)) => {
+                let api_err = err.to_api_error();
+                let _ = self.handle_connect_error(err, false, epoch).await;
+                Err(api_err)
+            }
+            Err(err) => {
+                log::warn!(
+                    "Transparent Spotify AP reconnect failed: {}",
+                    err.to_api_error().message
+                );
+                Err(err.to_api_error())
+            }
         }
     }
 
@@ -549,15 +663,21 @@ impl AppController {
         installed
     }
 
-    async fn run_connect_observer(self: Arc<Self>, session: Arc<SpotifySession>, account_gen: u64) {
-        let mut backoff_secs: u64 = 1;
-        loop {
-            if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
-                break;
-            }
-            let observer =
-                match spotify_providers::spotify::session::ConnectObserver::start(session.native())
-                    .await
+    fn run_connect_observer(
+        self: Arc<Self>,
+        session: Arc<SpotifySession>,
+        account_gen: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let mut backoff_secs: u64 = 1;
+            loop {
+                if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
+                    break;
+                }
+                let observer = match spotify_providers::spotify::session::ConnectObserver::start(
+                    session.native(),
+                )
+                .await
                 {
                     Ok(obs) => {
                         backoff_secs = 1;
@@ -572,54 +692,20 @@ impl AppController {
                         continue;
                     }
                 };
-            // Subscribe BEFORE reading initial cluster so no push update is lost (H9).
-            let (initial, mut rx, mut closed_rx) = observer.subscribe_with_initial();
-            let initial_obs = session.cluster_to_observation(&initial).await;
-            let initial_sleep = {
-                let mut st = self.inner.lock().await;
-                if st.auth.account_gen != account_gen {
-                    return;
-                }
-                st.coordinator.apply_connect_cluster(initial_obs);
-                self.publish_devices(&st);
-                self.publish_playback(&st);
-                self.evaluate_sleep_locked(&mut st, false)
-            };
-            if let Some((sleep_gen, target_dev)) = initial_sleep {
-                let _ = self
-                    .dispatch_pause_device(
-                        Some(sleep_gen),
-                        (!target_dev.is_empty()).then_some(target_dev.as_str()),
-                    )
-                    .await;
-            }
-
-            loop {
-                let cluster = tokio::select! {
-                    recv = rx.recv() => match recv {
-                        Ok(cluster) => cluster,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => observer.cluster(),
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    },
-                    _ = closed_rx.changed() => {
-                        if *closed_rx.borrow() {
-                            break;
-                        }
-                        continue;
-                    }
-                };
-                let obs = session.cluster_to_observation(&cluster).await;
-                let sleep_fired = {
+                // Subscribe BEFORE reading initial cluster so no push update is lost (H9).
+                let (initial, mut rx, mut closed_rx) = observer.subscribe_with_initial();
+                let initial_obs = session.cluster_to_observation(&initial).await;
+                let initial_sleep = {
                     let mut st = self.inner.lock().await;
                     if st.auth.account_gen != account_gen {
                         return;
                     }
-                    st.coordinator.apply_connect_cluster(obs);
+                    st.coordinator.apply_connect_cluster(initial_obs);
                     self.publish_devices(&st);
                     self.publish_playback(&st);
                     self.evaluate_sleep_locked(&mut st, false)
                 };
-                if let Some((sleep_gen, target_dev)) = sleep_fired {
+                if let Some((sleep_gen, target_dev)) = initial_sleep {
                     let _ = self
                         .dispatch_pause_device(
                             Some(sleep_gen),
@@ -627,17 +713,83 @@ impl AppController {
                         )
                         .await;
                 }
+
+                let mut ap_closed_rx = session.ap_closed_receiver();
+                loop {
+                    let cluster = tokio::select! {
+                        recv = rx.recv() => match recv {
+                            Ok(cluster) => cluster,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => observer.cluster(),
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        },
+                        res = closed_rx.changed() => {
+                            if res.is_err() || *closed_rx.borrow() {
+                                break;
+                            }
+                            continue;
+                        }
+                        res = ap_closed_rx.changed() => {
+                            if res.is_err() || *ap_closed_rx.borrow() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    let obs = session.cluster_to_observation(&cluster).await;
+                    let sleep_fired = {
+                        let mut st = self.inner.lock().await;
+                        if st.auth.account_gen != account_gen {
+                            return;
+                        }
+                        st.coordinator.apply_connect_cluster(obs);
+                        self.publish_devices(&st);
+                        self.publish_playback(&st);
+                        self.evaluate_sleep_locked(&mut st, false)
+                    };
+                    if let Some((sleep_gen, target_dev)) = sleep_fired {
+                        let _ = self
+                            .dispatch_pause_device(
+                                Some(sleep_gen),
+                                (!target_dev.is_empty()).then_some(target_dev.as_str()),
+                            )
+                            .await;
+                    }
+                }
+
+                if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
+                    break;
+                }
+                log::warn!(
+                    "Connect dealer observer closed for account_gen={account_gen}; reconnecting in {backoff_secs}s"
+                );
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(15);
             }
 
-            if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
-                break;
+            if !session.is_valid() {
+                let still_same_account = {
+                    let st = self.inner.lock().await;
+                    st.auth.account_gen == account_gen
+                        && st.auth.status == AuthStatus::Connected
+                        && st.stored_credentials.is_some()
+                };
+                if still_same_account {
+                    // Proactively self-heal the closed AP session in the background
+                    // (e.g. after laptop wake or router NAT expiry).
+                    let ctrl = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let mut delay_secs = 2u64;
+                        for _ in 0..4 {
+                            if ctrl.reconnect_dead_session(account_gen).await.is_ok() {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                            delay_secs = (delay_secs * 2).min(15);
+                        }
+                    });
+                }
             }
-            log::warn!(
-                "Connect dealer observer closed for account_gen={account_gen}; reconnecting in {backoff_secs}s"
-            );
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(15);
-        }
+        })
     }
 
     fn evaluate_sleep_locked(

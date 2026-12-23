@@ -478,6 +478,7 @@ pub struct ApConnection {
     pending_keys: Arc<Mutex<HashMap<u32, oneshot::Sender<Result<AudioKey>>>>>,
     key_seq: AtomicU32,
     closed: Arc<AtomicBool>,
+    closed_rx: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -600,6 +601,7 @@ impl ApConnection {
         let (mut reader, mut writer) = transport.into_split();
         let (close_tx, mut close_rx_writer) = watch::channel(false);
         let mut close_rx_reader = close_tx.subscribe();
+        let closed_rx = close_tx.subscribe();
         let mut shutdown_rx_writer = shutdown_rx.clone();
 
         let bg_country = Arc::clone(&country);
@@ -629,7 +631,7 @@ impl ApConnection {
                     outgoing = rx.recv() => {
                         let Some((cmd, payload)) = outgoing else { break };
                         if let Err(err) = writer.send_packet(cmd, &payload).await {
-                            log::debug!("AP send closed: {err}");
+                            log::info!("Spotify AP send closed: {err}");
                             break;
                         }
                     }
@@ -686,7 +688,7 @@ impl ApConnection {
                     }
                     Ok(Ok(_)) => {}
                     Ok(Err(err)) => {
-                        log::debug!("AP recv closed: {err}");
+                        log::info!("Spotify AP recv closed: {err}");
                         break;
                     }
                     Err(_) => {
@@ -712,6 +714,7 @@ impl ApConnection {
             pending_keys,
             key_seq: AtomicU32::new(1),
             closed,
+            closed_rx,
             shutdown_tx,
         });
 
@@ -754,6 +757,10 @@ impl ApConnection {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn closed_receiver(&self) -> watch::Receiver<bool> {
+        self.closed_rx.clone()
     }
 
     pub fn shutdown(&self) {

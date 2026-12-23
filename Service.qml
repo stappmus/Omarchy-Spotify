@@ -124,7 +124,7 @@ Item {
         client.onFault: code => root.fail({code: code})
         onSetupNeededChanged: {
             if (setupNeeded) {
-                root.deferred = []
+                root.clearDeferred()
                 root.loginBusy = root.editingPlaylist = false
             }
         }
@@ -145,6 +145,13 @@ Item {
         return !method.startsWith("system.") && !method.startsWith("auth.")
     }
 
+    function clearDeferred() {
+        let dropped = deferred
+        deferred = []
+        for (let job of dropped)
+            if (job.callback) job.callback(null, {code: "cancelled"})
+    }
+
     function flushDeferred() {
         if (!ready || !deferred.length) return
         let pending = deferred
@@ -156,10 +163,15 @@ Item {
                     keep.push(job)
                     continue
                 }
-                if (auth.status !== "connected") continue
+                if (auth.status !== "connected") {
+                    if (job.callback) job.callback(null, {code: "cancelled"})
+                    continue
+                }
             }
             if (job.gen === undefined || job.gen === auth.account_gen)
                 rpc(job.method, job.params, job.callback)
+            else if (job.callback)
+                job.callback(null, {code: "stale_account"})
         }
         if (keep.length) deferred = keep.concat(deferred)
     }
@@ -213,7 +225,7 @@ Item {
             collectionChanged(data.changed_playlist_id || "")
             break
         case "system.notice": tell(problem(data.code, data.message), data.level === "error" ? data.code : ""); break
-        case "system.suspending": deferred = []; break
+        case "system.suspending": clearDeferred(); break
         }
     }
 

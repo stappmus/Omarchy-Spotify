@@ -264,6 +264,10 @@ impl SpotifySession {
         self.session.is_valid()
     }
 
+    pub fn ap_closed_receiver(&self) -> watch::Receiver<bool> {
+        self.session.ap_closed_receiver()
+    }
+
     pub fn shutdown(&self) {
         self.session.shutdown();
     }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.1 (2026-12-23)
+
+- Transparently reconnect closed or idle-expired Spotify AP sessions in
+  `require_session` and the background Connect observer using stored
+  credentials while preserving `account_gen`, eliminating spurious
+  `"Log in to Spotify first."` errors after sleep, idle periods, or network
+  changes.
+- Watch AP close events directly in both the Connect observer and local audio
+  receiver, and log AP disconnects at `info` level for diagnostics.
+- Notify dropped deferred RPC callbacks in `Service.qml` on daemon suspend or
+  reset so `BrowserModel` can never stay stuck on `"Loading…"`.
+
 ## 2.1.0 (2026-12-23)
 
 - Replace all `librespot` and `protobuf` v3 dependencies with a self-contained

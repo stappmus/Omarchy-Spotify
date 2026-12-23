@@ -184,6 +184,10 @@ impl NativeSession {
         true
     }
 
+    pub fn ap_closed_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.ap.closed_receiver()
+    }
+
     /// Allocates and installs a monotonically increasing owner generation for
     /// the local Connect receiver so old actors cannot clobber newer ones.
     pub fn acquire_local_player(&self) -> u64 {
