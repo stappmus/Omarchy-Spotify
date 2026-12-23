@@ -189,6 +189,13 @@ impl DealerClient {
         self.cluster_tx.subscribe()
     }
 
+    /// Broadcasts an authoritative `Cluster` snapshot returned synchronously by
+    /// Spotify's `PutState` HTTP response so Connect observers stay in sync
+    /// even when Spotify does not echo our own `PutState` back over dealer.
+    pub fn publish_cluster(&self, cluster: connect::Cluster) {
+        let _ = self.cluster_tx.send(cluster);
+    }
+
     pub fn subscribe_volumes(&self) -> broadcast::Receiver<i32> {
         self.volume_tx.subscribe()
     }

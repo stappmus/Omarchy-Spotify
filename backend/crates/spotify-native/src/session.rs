@@ -218,7 +218,17 @@ impl NativeSession {
         if self.local_player_owner.load(Ordering::SeqCst) != owner {
             return Ok(None);
         }
-        self.spclient.put_connect_state(req).await.map(Some)
+        let cluster = self.spclient.put_connect_state(req).await?;
+        if let Some(dealer) = self
+            .dealer_live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            dealer.publish_cluster(cluster.clone());
+        }
+        Ok(Some(cluster))
     }
 
     /// Serializes a local-player inactive `PutState` call, skipping if a newer

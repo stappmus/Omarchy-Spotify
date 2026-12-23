@@ -534,11 +534,14 @@ pub async fn connect_transfer(
         .await
         .map_err(|e| ApiError::new(ErrorCode::Offline, e.to_string()))?;
     let cluster = observer.cluster();
-    let from = if cluster.active_device_id.is_empty() {
-        target_device_id.to_string()
-    } else {
+    let from = if !cluster.active_device_id.is_empty() {
         cluster.active_device_id
+    } else if session.native().is_local_player_active() {
+        session.native().device_id().to_string()
+    } else {
+        target_device_id.to_string()
     };
+    log::info!("Spotify Connect transfer: from={from} to={target_device_id} play={play}");
     session
         .api()
         .transfer(&from, target_device_id, play)

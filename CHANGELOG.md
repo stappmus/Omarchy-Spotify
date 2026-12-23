@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.3 (2026-12-23)
+
+- Unify `ConnectObserver` onto a single shared `SpotifySession::observer()` so
+  transferring from the local receiver to Chromecast / Google TV / Connect
+  devices always sees the live active device instead of an empty second
+  observer.
+- Broadcast authoritative `Cluster` snapshots returned by `put_player_state`
+  into the shared dealer stream, populate non-empty `context_uri`/`context_url`,
+  `queue_revision`, and `is_buffering` on local `PlayerState`, and refresh
+  `started_playing_at` whenever local playback reactivates so bidirectional
+  transfers (local → remote and remote → local) settle cleanly.
+- Add automatic Zeroconf LAN-activation fallback when a remote Connect device
+  on the local network refuses an initial transfer.
+
 ## 2.1.2 (2026-12-23)
 
 - Clear stale `has_loaded_media` state on receiver `Error` and `Recovering`

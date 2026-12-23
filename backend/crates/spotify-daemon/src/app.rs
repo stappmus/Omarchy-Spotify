@@ -674,11 +674,7 @@ impl AppController {
                 if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
                     break;
                 }
-                let observer = match spotify_providers::spotify::session::ConnectObserver::start(
-                    session.native(),
-                )
-                .await
-                {
+                let observer = match session.observer().await {
                     Ok(obs) => {
                         backoff_secs = 1;
                         obs
@@ -2729,7 +2725,32 @@ impl Handler for Arc<AppController> {
                         }
 
                         let play = p.play.unwrap_or(true);
-                        catalog::connect_transfer(&session, &p.device_id, play).await
+                        match catalog::connect_transfer(&session, &p.device_id, play).await {
+                            Ok(()) => Ok(()),
+                            Err(err)
+                                if !is_local
+                                    && !needs_lan
+                                    && self.lan.is_available()
+                                    && matches!(
+                                        err.code,
+                                        ErrorCode::DeviceUnavailable | ErrorCode::DeviceRestricted
+                                    ) =>
+                            {
+                                // Device appeared in Connect but may be asleep on LAN
+                                // (e.g. Chromecast / Google TV / Sonos). Try Zeroconf
+                                // activation and retry transfer once.
+                                if self
+                                    .activate_lan_device(&session, session_gen, &p.device_id)
+                                    .await
+                                    .is_ok()
+                                {
+                                    catalog::connect_transfer(&session, &p.device_id, play).await
+                                } else {
+                                    Err(err)
+                                }
+                            }
+                            Err(err) => Err(err),
+                        }
                     }
                     .await;
 

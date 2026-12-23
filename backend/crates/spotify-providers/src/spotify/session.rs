@@ -21,7 +21,7 @@ use spotify_native::{Credentials, ErrorKind, NativeSession};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OnceCell, broadcast, watch};
+use tokio::sync::{Mutex, broadcast, watch};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(35);
 const METADATA_BATCH_SIZE: usize = 100;
@@ -177,7 +177,7 @@ impl ConnectObserver {
 pub struct SpotifySession {
     session: Arc<NativeSession>,
     pub caches: AccountCaches,
-    observer: OnceCell<Arc<ConnectObserver>>,
+    observer: Mutex<Option<Arc<ConnectObserver>>>,
     pub display_name: String,
     pub avatar_url: String,
 }
@@ -238,7 +238,7 @@ impl SpotifySession {
         Ok(Arc::new(Self {
             session,
             caches: AccountCaches::default(),
-            observer: OnceCell::new(),
+            observer: Mutex::new(None),
             display_name,
             avatar_url,
         }))
@@ -281,10 +281,15 @@ impl SpotifySession {
     }
 
     pub async fn observer(&self) -> Result<Arc<ConnectObserver>> {
-        self.observer
-            .get_or_try_init(|| ConnectObserver::start(&self.session))
-            .await
-            .cloned()
+        let mut guard = self.observer.lock().await;
+        if let Some(existing) = guard.as_ref()
+            && !existing.is_closed()
+        {
+            return Ok(Arc::clone(existing));
+        }
+        let started = ConnectObserver::start(&self.session).await?;
+        *guard = Some(Arc::clone(&started));
+        Ok(started)
     }
 
     pub async fn get_tracks(&self, uris: &[String]) -> Result<Vec<Option<Arc<Track>>>> {

@@ -1504,6 +1504,7 @@ impl ReceiverState {
     fn set_local_active(&mut self) {
         if !self.active {
             self.active = true;
+            self.started_playing_at = Utc::now().timestamp_millis() as u64;
             // Reset server-confirmed active status until Spotify's Cluster
             // acknowledges our device_id, so queued stale clusters from a
             // previously active phone/speaker cannot kill newly started playback (R1).
@@ -1513,6 +1514,7 @@ impl ReceiverState {
 
     fn set_local_inactive(&mut self) {
         self.active = false;
+        self.started_playing_at = 0;
         self.confirmed_active.store(false, Ordering::SeqCst);
     }
 
@@ -1591,14 +1593,23 @@ impl ReceiverState {
 
         let context_track_index = self.play_order.get(self.order_pos).copied().unwrap_or(0) as u32;
 
+        let effective_context_uri = if !self.context_uri.is_empty() {
+            self.context_uri.clone()
+        } else if let Some(m) = self.current_meta.as_ref() {
+            m.uri.clone()
+        } else {
+            String::new()
+        };
+        let effective_context_url = if effective_context_uri.is_empty() {
+            String::new()
+        } else {
+            format!("context://{effective_context_uri}")
+        };
+
         let player_state = connect::PlayerState {
             timestamp: now_ms,
-            context_uri: self.context_uri.clone(),
-            context_url: if self.context_uri.is_empty() {
-                String::new()
-            } else {
-                format!("context://{}", self.context_uri)
-            },
+            context_uri: effective_context_uri,
+            context_url: effective_context_url,
             play_origin: Some(connect::PlayOrigin {
                 feature_identifier: "Omarchy Spotify".into(),
                 feature_version: env!("CARGO_PKG_VERSION").into(),
@@ -1614,7 +1625,8 @@ impl ReceiverState {
             duration,
             is_playing,
             is_paused: self.paused,
-            is_buffering: false,
+            is_buffering: is_playing && self.paused,
+            is_system_initiated: false,
             options: Some(connect::ContextPlayerOptions {
                 shuffling_context: self.shuffle,
                 repeating_context: self.repeat == NativeRepeat::Context,
@@ -1624,6 +1636,7 @@ impl ReceiverState {
             next_tracks,
             context_metadata: HashMap::new(),
             session_id: self.session_id.clone(),
+            queue_revision: self.message_id.to_string(),
             position: pos,
         };
 
@@ -2527,7 +2540,7 @@ async fn run_put_state_publisher(
             }
             Ok(None) => {}
             Err(err) => {
-                log::debug!("Connect PutState failed: {err}");
+                log::warn!("Connect PutState failed: {err}");
             }
         }
     }

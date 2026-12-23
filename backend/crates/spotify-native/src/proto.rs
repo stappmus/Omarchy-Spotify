@@ -1058,6 +1058,8 @@ pub mod connect {
         pub is_paused: bool,
         #[prost(bool, tag = "14")]
         pub is_buffering: bool,
+        #[prost(bool, tag = "15")]
+        pub is_system_initiated: bool,
         #[prost(message, optional, tag = "16")]
         pub options: Option<ContextPlayerOptions>,
         #[prost(message, repeated, tag = "19")]
@@ -1068,6 +1070,8 @@ pub mod connect {
         pub context_metadata: HashMap<String, String>,
         #[prost(string, tag = "23")]
         pub session_id: String,
+        #[prost(string, tag = "24")]
+        pub queue_revision: String,
         #[prost(int64, tag = "25")]
         pub position: i64,
     }
