@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/spotify-core",
+    "crates/spotify-native",
     "crates/spotify-providers",
     "crates/spotify-daemon",
 ]
@@ -13,29 +14,34 @@ rust-version = "1.89"
 license = "MIT"
 
 [workspace.dependencies]
+aes = "0.8"
 anyhow = "1.0"
+base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
+ctr = "0.9"
 env_logger = { version = "0.11", default-features = false }
+flate2 = "1.1"
 futures = "0.3"
 hex = "0.4"
+hmac = "0.12"
 http = "1"
-librespot-connect = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
-librespot-core = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false, features = ["native-tls"] }
-librespot-metadata = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
-librespot-playback = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false, features = ["pulseaudio-backend"] }
-librespot-protocol = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
+libpulse-binding = "2.30"
+libpulse-simple-binding = "2.29"
 log = "0.4"
 mpris-server = { version = "=0.10.0", features = ["tokio"] }
+num-bigint = "0.4"
 prost = "0.14"
-protobuf = "3.7"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+rsa = { version = "0.9", default-features = false, features = ["sha1"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis", "mp3"] }
 tokio = { version = "1.47", features = ["io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 url = "2.5"
 
 [profile.release]

@@ -1,25 +1,25 @@
 //! Native Spotify spclient, collection-v2, playlist-v2, Pathfinder, and
-//! connect-state transport built directly on the librespot session.
+//! connect-state transport built directly on `spotify_native::NativeSession`.
 
 use super::collection_proto::{
     CollectionItem, ContainsRequest, ContainsResponse, PageRequest, PageResponse, WriteRequest,
 };
-use crate::response_bytes;
 use bytes::Bytes;
 use http::{HeaderMap, Method};
-use librespot_core::{Error, SpotifyId, session::Session, spclient::SpClient};
-use librespot_protocol::{
-    connect::SetVolumeCommand,
-    playlist4_external::{ListChanges, SelectedListContent},
-};
 use prost::Message as ProstMessage;
-use protobuf::Message;
 use serde_json::{Value, json};
-use std::{ops::Deref, sync::OnceLock, time::Duration};
+use spotify_native::proto::connect::SetVolumeCommand;
+use spotify_native::proto::playlist4::{ListChanges, SelectedListContent};
+use spotify_native::{
+    Error, NativeSession, SPOTIFY_SEMANTIC_VERSION, SpotifyId, spclient::SpClient,
+};
+use std::ops::Deref;
+use std::sync::Arc;
+use std::time::Duration;
 
 pub struct NativeApi {
-    session: Session,
-    core: SpClient,
+    session: Arc<NativeSession>,
+    core: Arc<SpClient>,
 }
 
 impl Deref for NativeApi {
@@ -29,59 +29,12 @@ impl Deref for NativeApi {
     }
 }
 
-fn http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(25))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("TLS client")
-    })
-}
-
 impl NativeApi {
-    pub fn new(session: &Session) -> Self {
+    pub fn new(session: &Arc<NativeSession>) -> Self {
         Self {
-            session: session.clone(),
-            core: session.spclient().clone(),
+            session: Arc::clone(session),
+            core: Arc::clone(session.spclient()),
         }
-    }
-
-    async fn send(
-        &self,
-        method: &Method,
-        url: String,
-        headers: HeaderMap,
-        body: &[u8],
-    ) -> Result<Bytes, Error> {
-        let token = self.session.login5().auth_token().await?;
-        let client_token = self.core.client_token().await?;
-        let response = http_client()
-            .request(method.clone(), url)
-            .headers(headers)
-            .bearer_auth(token.access_token)
-            .header("client-token", client_token)
-            .body(body.to_vec())
-            .send()
-            .await
-            .map_err(|_| Error::unavailable("Spotify request failed"))?;
-        let status = response.status();
-        if !status.is_success() {
-            let message = format!("Spotify returned HTTP {}", status.as_u16());
-            return Err(match status.as_u16() {
-                400 => Error::invalid_argument(message),
-                401 => Error::unauthenticated(message),
-                403 => Error::permission_denied(message),
-                404 => Error::not_found(message),
-                412 => Error::failed_precondition(message),
-                429 => Error::resource_exhausted(message),
-                _ => Error::unavailable(message),
-            });
-        }
-        response_bytes(response, 16 * 1024 * 1024)
-            .await
-            .map_err(|_| Error::unavailable("Spotify response was interrupted or too large"))
     }
 
     pub async fn request(
@@ -91,19 +44,10 @@ impl NativeApi {
         headers: Option<HeaderMap>,
         body: Option<&[u8]>,
     ) -> Result<Bytes, Error> {
-        if !path.starts_with('/') || path.starts_with("//") {
-            return Err(Error::invalid_argument("Invalid native path"));
-        }
-        self.send(
-            method,
-            format!("{}{}", self.core.base_url().await?, path),
-            headers.unwrap_or_default(),
-            body.unwrap_or_default(),
-        )
-        .await
+        self.core.request(method, path, headers, body, false).await
     }
 
-    async fn proto<M: Message>(
+    async fn proto<M: ProstMessage>(
         &self,
         path: &str,
         message: &M,
@@ -123,7 +67,7 @@ impl NativeApi {
             &Method::POST,
             path,
             Some(headers),
-            Some(&message.write_to_bytes()?),
+            Some(&message.encode_to_vec()),
         )
         .await
     }
@@ -135,7 +79,7 @@ impl NativeApi {
         limit: i32,
     ) -> Result<PageResponse, Error> {
         let request = PageRequest {
-            username: self.session.username(),
+            username: self.session.username().to_string(),
             set: set.into(),
             pagination_token: token.into(),
             limit,
@@ -151,7 +95,7 @@ impl NativeApi {
         items: Vec<CollectionItem>,
     ) -> Result<(), Error> {
         let request = WriteRequest {
-            username: self.session.username(),
+            username: self.session.username().to_string(),
             set: set.into(),
             items,
         };
@@ -161,7 +105,7 @@ impl NativeApi {
 
     pub async fn collection_contains(&self, set: &str, uris: &[&str]) -> Result<Vec<bool>, Error> {
         let request = ContainsRequest {
-            username: self.session.username(),
+            username: self.session.username().to_string(),
             set: set.into(),
             items: uris
                 .iter()
@@ -210,7 +154,7 @@ impl NativeApi {
         let bytes = self
             .proto(path, changes, "application/x-www-form-urlencoded")
             .await?;
-        Ok(SelectedListContent::parse_from_bytes(&bytes)?)
+        Ok(SelectedListContent::decode(bytes.as_ref())?)
     }
 
     pub async fn post_playlist_changes(
@@ -232,7 +176,7 @@ impl NativeApi {
         self.playlist_changes(
             &format!(
                 "/playlist/v2/user/{}/rootlist/changes",
-                self.session.username()
+                spotify_native::spclient::encode_path_segment(self.session.username())
             ),
             changes,
         )
@@ -262,13 +206,14 @@ impl NativeApi {
             ),
             (
                 http::header::HeaderName::from_static("spotify-app-version"),
-                librespot_core::version::spotify_semantic_version().parse()?,
+                http::HeaderValue::from_static(SPOTIFY_SEMANTIC_VERSION),
             ),
         ]);
         let bytes = self
-            .send(
+            .core
+            .send_absolute(
                 &Method::POST,
-                "https://api-partner.spotify.com/pathfinder/v2/query".into(),
+                "https://api-partner.spotify.com/pathfinder/v2/query",
                 headers,
                 body.as_bytes(),
             )
@@ -325,9 +270,8 @@ impl NativeApi {
     pub async fn set_remote_volume(&self, target: &str, volume: u16) -> Result<Bytes, Error> {
         let body = SetVolumeCommand {
             volume: volume.into(),
-            ..Default::default()
         }
-        .write_to_bytes()?;
+        .encode_to_vec();
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::CONTENT_TYPE,

@@ -3,13 +3,13 @@
 
 use super::mapping::{map_album, map_artist, map_episode, map_show, map_track};
 use super::session::SpotifySession;
-use librespot_core::error::ErrorKind;
 use serde_json::{Value, json};
 use spotify_core::artwork::validate_artwork_url;
 use spotify_core::error::{ApiError, ErrorCode};
 use spotify_core::protocol::{
     CollectionEntry, CollectionPage, MediaItem, MediaKind, SearchResults,
 };
+use spotify_native::ErrorKind;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};

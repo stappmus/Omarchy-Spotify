@@ -1,6 +1,6 @@
 [package]
 name = "spotify-providers"
-description = "External integrations for Omarchy Spotify: native Spotify, isolated audio worker, credential vault, LAN/Sonos, and MPRIS"
+description = "External integrations for Omarchy Spotify: native Spotify adapter, local audio engine, credential vault, LAN/Sonos, and MPRIS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,25 +8,21 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
-librespot-connect.workspace = true
-librespot-core.workspace = true
-librespot-metadata.workspace = true
-librespot-playback.workspace = true
-librespot-protocol.workspace = true
 log.workspace = true
 mpris-server.workspace = true
 prost.workspace = true
-protobuf.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 spotify-core = { path = "../spotify-core" }
+spotify-native = { path = "../spotify-native" }
 tokio.workspace = true
 url.workspace = true

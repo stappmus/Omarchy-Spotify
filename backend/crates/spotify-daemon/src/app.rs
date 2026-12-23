@@ -377,7 +377,15 @@ impl AppController {
                 .emit("auth.changed", serde_json::to_value(&st.auth).unwrap());
         }
 
-        match SpotifySession::connect_stored(&stored).await {
+        let device_id = self
+            .inner
+            .lock()
+            .await
+            .coordinator
+            .receiver
+            .device_id
+            .clone();
+        match SpotifySession::connect_stored(&stored, device_id).await {
             Ok(session) => Ok(self.install_connected_session(session, stored, epoch).await),
             Err(err) => Ok(self.handle_connect_error(err, false, epoch).await),
         }
@@ -547,24 +555,23 @@ impl AppController {
             if !session.is_valid() || self.inner.lock().await.auth.account_gen != account_gen {
                 break;
             }
-            let observer = match spotify_providers::spotify::session::ConnectObserver::start(
-                session.session(),
-            )
-            .await
-            {
-                Ok(obs) => {
-                    backoff_secs = 1;
-                    obs
-                }
-                Err(err) => {
-                    log::warn!(
-                        "Connect observer start failed (retrying in {backoff_secs}s): {err}"
-                    );
-                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                    backoff_secs = (backoff_secs * 2).min(15);
-                    continue;
-                }
-            };
+            let observer =
+                match spotify_providers::spotify::session::ConnectObserver::start(session.native())
+                    .await
+                {
+                    Ok(obs) => {
+                        backoff_secs = 1;
+                        obs
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "Connect observer start failed (retrying in {backoff_secs}s): {err}"
+                        );
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        backoff_secs = (backoff_secs * 2).min(15);
+                        continue;
+                    }
+                };
             // Subscribe BEFORE reading initial cluster so no push update is lost (H9).
             let (initial, mut rx, mut closed_rx) = observer.subscribe_with_initial();
             let initial_obs = session.cluster_to_observation(&initial).await;
@@ -673,20 +680,17 @@ impl AppController {
             if self.worker.is_ready() && st.active_worker_gen == self.worker.current_gen() {
                 return Ok(st.active_worker_gen);
             }
-            let creds = st.stored_credentials.clone().ok_or_else(|| {
+            let session = st.account_session.clone().ok_or_else(|| {
                 ApiError::new(ErrorCode::Unauthenticated, "Log in to Spotify first.")
             })?;
             st.coordinator.receiver.explicitly_stopped = false;
             (
                 WorkerStartConfig {
                     account_gen: st.auth.account_gen,
-                    device_id: st.coordinator.receiver.device_id.clone(),
+                    session: Arc::clone(session.native()),
                     device_name: st.coordinator.receiver.device_name.clone(),
                     bitrate_kbps: st.coordinator.receiver.bitrate_kbps,
                     cache_dir: self.vault.audio_cache_dir().to_string_lossy().into_owned(),
-                    username: creds.username,
-                    auth_type: creds.auth_type,
-                    auth_data: creds.auth_data,
                     initial_volume: percent_to_connect_volume(st.coordinator.local.volume_percent),
                 },
                 st.auth_epoch,
@@ -1796,11 +1800,14 @@ impl AppController {
         let handle = tokio::spawn(async move {
             match pending.finish().await {
                 Ok(creds) => {
-                    // Check epoch before even launching isolated auth-probe (C3).
-                    if ctrl.inner.lock().await.auth_epoch != epoch {
-                        return;
-                    }
-                    match SpotifySession::connect_fresh(creds, &ctrl.vault).await {
+                    let device_id = {
+                        let st = ctrl.inner.lock().await;
+                        if st.auth_epoch != epoch {
+                            return;
+                        }
+                        st.coordinator.receiver.device_id.clone()
+                    };
+                    match SpotifySession::connect_fresh(creds, device_id).await {
                         Ok((session, stored)) => {
                             let _auth_lock = ctrl.auth_op_lock.lock().await;
                             // Verify auth_epoch BEFORE persisting credentials to vault (C3)!

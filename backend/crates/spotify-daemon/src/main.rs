@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Omarchy Spotify v2 daemon and isolated audio worker")]
+#[command(version, about = "Omarchy Spotify v2 native daemon")]
 struct Cli {
     /// Print notices for locally maintained third-party code.
     #[arg(long, global = true)]
@@ -39,12 +39,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Internal isolated local audio worker child process.
-    #[command(hide = true)]
-    AudioWorker,
-    /// Internal isolated Premium entitlement probe child process.
-    #[command(hide = true)]
-    AuthProbe,
     /// Validate configuration and print runtime metadata JSON (strictly read-only).
     Check,
 }
@@ -57,9 +51,11 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        // Prevent RUST_LOG=trace from dumping Spotify login5 access tokens (H18).
-        .filter_module("librespot_core::login5", log::LevelFilter::Warn)
-        .filter_module("librespot_core::authentication", log::LevelFilter::Warn)
+        // Prevent RUST_LOG=trace from dumping Spotify login5/dealer access tokens.
+        .filter_module("spotify_native::tokens", log::LevelFilter::Warn)
+        .filter_module("spotify_native::ap", log::LevelFilter::Info)
+        .filter_module("tokio_tungstenite", log::LevelFilter::Warn)
+        .filter_module("tungstenite", log::LevelFilter::Warn)
         .init();
 
     match run(cli).await {
@@ -95,12 +91,6 @@ async fn wait_termination_signal() {
 
 async fn run(cli: Cli) -> Result<()> {
     match cli.action {
-        Some(Action::AudioWorker) => {
-            return spotify_providers::audio_engine::run_audio_worker().await;
-        }
-        Some(Action::AuthProbe) => {
-            return spotify_providers::spotify::session::run_auth_probe().await;
-        }
         Some(Action::Check) => {
             // Strictly read-only: never creates files or migrates state.
             let vault = resolve_vault(cli.state_dir, cli.cache_dir);

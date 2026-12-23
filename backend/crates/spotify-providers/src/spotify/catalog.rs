@@ -5,16 +5,19 @@ use super::mapping::{map_album, map_artist, map_episode, map_show, map_track};
 use super::playlists;
 use super::search;
 use super::session::SpotifySession;
-use librespot_core::dealer::protocol::TransferOptions;
-use librespot_core::error::ErrorKind;
-use librespot_core::spclient::TransferRequest;
 use serde_json::{Value, json};
 use spotify_core::error::{ApiError, ErrorCode};
 use spotify_core::playback::percent_to_connect_volume;
 use spotify_core::protocol::{
     CollectionEntry, DetailPage, DetailSection, MediaItem, QueueState, RepeatMode,
 };
+use spotify_native::{ErrorKind, SpotifyId};
 use std::collections::HashSet;
+
+fn gid_uri(kind: &str, gid: Option<&[u8]>) -> Option<String> {
+    let id = SpotifyId::from_raw(gid?).ok()?;
+    Some(format!("spotify:{kind}:{}", id.to_base62()))
+}
 
 pub async fn get_artist_detail(session: &SpotifySession, id: &str) -> Result<DetailPage, ApiError> {
     let uri = format!("spotify:artist:{id}");
@@ -27,13 +30,20 @@ pub async fn get_artist_detail(session: &SpotifySession, id: &str) -> Result<Det
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Artist not found"))?;
 
     let country = session.country();
-    let top_uris: Vec<String> = artist
-        .top_tracks
-        .for_country(&country)
+    let top_group = artist
+        .top_track
         .iter()
-        .take(10)
-        .map(|t| t.to_uri())
-        .collect();
+        .find(|g| g.country.as_deref() == Some(country.as_str()))
+        .or_else(|| artist.top_track.first());
+    let top_uris: Vec<String> = top_group
+        .map(|g| {
+            g.track
+                .iter()
+                .take(10)
+                .filter_map(|t| gid_uri("track", t.gid.as_deref()))
+                .collect()
+        })
+        .unwrap_or_default();
     let top_tracks: Vec<CollectionEntry> = session
         .get_tracks(&top_uris)
         .await
@@ -54,11 +64,16 @@ pub async fn get_artist_detail(session: &SpotifySession, id: &str) -> Result<Det
         .collect();
 
     let album_uris: Vec<String> = artist
-        .albums
+        .album_group
         .iter()
-        .chain(artist.singles.iter())
-        .chain(artist.compilations.iter())
-        .filter_map(|group| group.first().map(|a| a.to_uri()))
+        .chain(artist.single_group.iter())
+        .chain(artist.compilation_group.iter())
+        .filter_map(|group| {
+            group
+                .album
+                .first()
+                .and_then(|a| gid_uri("album", a.gid.as_deref()))
+        })
         .take(30)
         .collect();
     let releases: Vec<CollectionEntry> = session
@@ -123,7 +138,12 @@ pub async fn get_album_detail(session: &SpotifySession, id: &str) -> Result<Deta
         .flatten()
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Album not found"))?;
 
-    let track_uris: Vec<String> = album.tracks().map(|t| t.to_uri()).collect();
+    let track_uris: Vec<String> = album
+        .disc
+        .iter()
+        .flat_map(|d| d.track.iter())
+        .filter_map(|t| gid_uri("track", t.gid.as_deref()))
+        .collect();
     let tracks: Vec<CollectionEntry> = session
         .get_tracks(&track_uris)
         .await
@@ -176,7 +196,12 @@ pub async fn get_show_detail(session: &SpotifySession, id: &str) -> Result<Detai
         .flatten()
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Podcast not found"))?;
 
-    let ep_uris: Vec<String> = show.episodes.iter().take(50).map(|e| e.to_uri()).collect();
+    let ep_uris: Vec<String> = show
+        .episode
+        .iter()
+        .take(50)
+        .filter_map(|e| gid_uri("episode", e.gid.as_deref()))
+        .collect();
     let episodes: Vec<CollectionEntry> = session
         .get_episodes(&ep_uris)
         .await
@@ -267,7 +292,7 @@ pub async fn discover_playlists(session: &SpotifySession) -> Result<Vec<MediaIte
 pub async fn radio_uris(session: &SpotifySession, seed_uri: &str) -> Result<Vec<String>, ApiError> {
     let bytes = session
         .api()
-        .get_apollo_station("tracks", seed_uri, Some(50), Vec::new(), false)
+        .get_apollo_station("tracks", seed_uri, Some(50), &[], false)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Offline, e.to_string()))?;
     let station: Value = serde_json::from_slice(&bytes)
@@ -289,9 +314,12 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
         .await
         .map_err(|e| ApiError::new(ErrorCode::Offline, e.to_string()))?;
     let cluster = observer.cluster();
-    let state = &cluster.player_state;
+    let default_state = spotify_native::proto::connect::PlayerState::default();
+    let state = cluster.player_state.as_ref().unwrap_or(&default_state);
+    let default_track = spotify_native::proto::connect::ProvidedTrack::default();
+    let cur_track = state.track.as_ref().unwrap_or(&default_track);
 
-    let current_uri = state.track.uri.clone();
+    let current_uri = cur_track.uri.clone();
     let current = if current_uri.starts_with("spotify:track:") {
         session
             .get_tracks(std::slice::from_ref(&current_uri))
@@ -299,7 +327,7 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
             .ok()
             .and_then(|mut v| v.pop().flatten())
             .map(|t| CollectionEntry {
-                occurrence_id: format!("queue:cur:{}", state.track.uid),
+                occurrence_id: format!("queue:cur:{}", cur_track.uid),
                 source_index: 0,
                 added_at: String::new(),
                 available: true,
@@ -312,7 +340,7 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
             .ok()
             .and_then(|mut v| v.pop().flatten())
             .map(|e| CollectionEntry {
-                occurrence_id: format!("queue:cur:{}", state.track.uid),
+                occurrence_id: format!("queue:cur:{}", cur_track.uid),
                 source_index: 0,
                 added_at: String::new(),
                 available: true,
@@ -383,7 +411,7 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
     })
 }
 
-fn map_connect_err(error: librespot_core::Error) -> ApiError {
+fn map_connect_err(error: spotify_native::Error) -> ApiError {
     match error.kind {
         ErrorKind::PermissionDenied => ApiError::new(
             ErrorCode::DeviceRestricted,
@@ -511,15 +539,9 @@ pub async fn connect_transfer(
     } else {
         cluster.active_device_id
     };
-    let request = TransferRequest {
-        transfer_options: TransferOptions {
-            restore_paused: Some(if play { "resume" } else { "pause" }.to_string()),
-            ..Default::default()
-        },
-    };
     session
         .api()
-        .transfer(&from, target_device_id, Some(&request))
+        .transfer(&from, target_device_id, play)
         .await
         .map_err(map_connect_err)?;
     Ok(())

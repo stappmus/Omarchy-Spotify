@@ -1,0 +1,34 @@
+[package]
+name = "spotify-native"
+description = "Self-contained native Spotify client (AP/Shannon, login5, spclient, dealer, audio player, and Connect receiver) with zero librespot dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aes.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+ctr.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+libpulse-binding.workspace = true
+libpulse-simple-binding.workspace = true
+log.workspace = true
+num-bigint.workspace = true
+prost.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+symphonia.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true

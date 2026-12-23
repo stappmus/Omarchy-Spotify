@@ -6,18 +6,18 @@ use super::session::SpotifySession;
 use super::transport::retry_read;
 use chrono::{DateTime, Utc};
 use http::Method;
-use librespot_core::SpotifyId;
-use librespot_protocol::playlist4_external::{
-    Add, ChangeInfo, Delta, Item, ItemAttributes, ListAttributes, ListAttributesPartialState,
-    ListChanges, MetaItem, Mov, Op, Rem, SelectedListContent, UpdateListAttributes, op::Kind,
-};
-use protobuf::{Message, MessageField};
+use prost::Message as ProstMessage;
 use spotify_core::artwork::{canonical_image_url, validate_artwork_url};
 use spotify_core::collections::{filter_entries, sort_entries};
 use spotify_core::error::{ApiError, ErrorCode};
 use spotify_core::protocol::{
     AlbumRef, ArtistRef, CollectionEntry, CollectionPage, MediaItem, MediaKind,
     PlaylistRemovalOccurrence,
+};
+use spotify_native::SpotifyId;
+use spotify_native::proto::playlist4::{
+    self, Add, ChangeInfo, Delta, Item, ItemAttributes, ListAttributes, ListAttributesPartialState,
+    ListChanges, MetaItem, Mov, Op, Rem, SelectedListContent, UpdateListAttributes,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -28,6 +28,26 @@ const NEW_PLAYLIST_REVISION: &[u8] = b"\0\0\0\0root";
 
 fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
+}
+
+fn rev_bytes(content: &SelectedListContent) -> &[u8] {
+    content.revision.as_deref().unwrap_or(&[])
+}
+
+fn items_slice(content: &SelectedListContent) -> &[Item] {
+    content
+        .contents
+        .as_ref()
+        .map(|c| c.items.as_slice())
+        .unwrap_or(&[])
+}
+
+fn meta_items_slice(content: &SelectedListContent) -> &[MetaItem] {
+    content
+        .contents
+        .as_ref()
+        .map(|c| c.meta_items.as_slice())
+        .unwrap_or(&[])
 }
 
 async fn rootlist(session: &SpotifySession, fresh: bool) -> Result<SelectedListContent, ApiError> {
@@ -43,7 +63,7 @@ async fn rootlist(session: &SpotifySession, fresh: bool) -> Result<SelectedListC
     let bytes = retry_read(|| api.get_rootlist(0, Some(ROOTLIST_LENGTH)))
         .await
         .map_err(|e| ApiError::new(ErrorCode::Offline, e.to_string()))?;
-    let content = SelectedListContent::parse_from_bytes(&bytes)
+    let content = SelectedListContent::decode(bytes.as_ref())
         .map_err(|e| ApiError::new(ErrorCode::ProviderIncompatible, e.to_string()))?;
     *session.caches.rootlist.lock().await = Some((content.clone(), Instant::now()));
     Ok(content)
@@ -51,16 +71,18 @@ async fn rootlist(session: &SpotifySession, fresh: bool) -> Result<SelectedListC
 
 pub async fn listed_uris(session: &SpotifySession) -> Result<Vec<String>, ApiError> {
     let content = rootlist(session, false).await?;
-    Ok(content
-        .contents
-        .items
+    Ok(items_slice(&content)
         .iter()
-        .map(|item| item.uri().to_string())
+        .filter_map(|item| item.uri.as_deref())
         .filter(|uri| uri.starts_with("spotify:playlist:"))
+        .map(str::to_string)
         .collect())
 }
 
-fn playlist_artwork(attributes: &ListAttributes) -> String {
+fn playlist_artwork(attributes: Option<&ListAttributes>) -> String {
+    let Some(attributes) = attributes else {
+        return String::new();
+    };
     if !attributes.picture_size.is_empty() {
         let size = |name: &str| match name {
             "xlarge" => 1280,
@@ -71,15 +93,16 @@ fn playlist_artwork(attributes: &ListAttributes) -> String {
         if let Some(best) = attributes
             .picture_size
             .iter()
-            .max_by_key(|p| size(p.target_name()))
-            && let Some(valid) = validate_artwork_url(best.url())
+            .max_by_key(|p| size(p.target_name.as_deref().unwrap_or("")))
+            && let Some(url) = best.url.as_deref()
+            && let Some(valid) = validate_artwork_url(url)
         {
             return valid;
         }
     }
-    if attributes.has_picture()
-        && !attributes.picture().is_empty()
-        && let Some(url) = canonical_image_url(&hex::encode(attributes.picture()))
+    if let Some(pic) = attributes.picture.as_deref()
+        && !pic.is_empty()
+        && let Some(url) = canonical_image_url(&hex::encode(pic))
     {
         return url;
     }
@@ -88,26 +111,36 @@ fn playlist_artwork(attributes: &ListAttributes) -> String {
 
 fn map_playlist_meta(uri: &str, meta: &MetaItem, current_user: &str) -> MediaItem {
     let id = uri.rsplit(':').next().unwrap_or_default().to_string();
-    let owner = meta.owner_username().to_string();
+    let owner = meta.owner_username.clone().unwrap_or_default();
     let owned = !owner.is_empty() && owner == current_user;
-    let editable = owned || meta.attributes.collaborative();
+    let editable = owned
+        || meta
+            .attributes
+            .as_ref()
+            .and_then(|a| a.collaborative)
+            .unwrap_or(false);
+    let name = meta
+        .attributes
+        .as_ref()
+        .and_then(|a| a.name.clone())
+        .unwrap_or_default();
     MediaItem {
         kind: MediaKind::Playlist,
         id,
         uri: uri.to_string(),
-        name: meta.attributes.name().to_string(),
+        name,
         subtitle: if owner.is_empty() {
             "Playlist".to_string()
         } else {
             owner.clone()
         },
-        artwork_url: playlist_artwork(&meta.attributes),
+        artwork_url: playlist_artwork(meta.attributes.as_ref()),
         playable: true,
         owner_name: owner,
         editable,
         owned,
-        item_count: meta.length().max(0) as u32,
-        snapshot_id: hex::encode(meta.revision()),
+        item_count: meta.length.unwrap_or(0).max(0) as u32,
+        snapshot_id: hex::encode(meta.revision.as_deref().unwrap_or(&[])),
         ..Default::default()
     }
 }
@@ -118,34 +151,33 @@ pub async fn user_playlists(
 ) -> Result<Vec<MediaItem>, ApiError> {
     let content = rootlist(session, refresh).await?;
     let me = session.username();
-    Ok(content
-        .contents
-        .items
+    let items = items_slice(&content);
+    let metas = meta_items_slice(&content);
+    Ok(items
         .iter()
         .enumerate()
         .filter(|(idx, item)| {
-            let viewable = content
-                .contents
-                .meta_items
+            let viewable = metas
                 .get(*idx)
-                .is_none_or(|m| m.status_code() < 400);
-            item.uri().starts_with("spotify:playlist:") && viewable
+                .is_none_or(|m| m.status_code.unwrap_or(0) < 400);
+            item.uri
+                .as_deref()
+                .is_some_and(|u| u.starts_with("spotify:playlist:"))
+                && viewable
         })
-        .map(|(idx, item)| match content.contents.meta_items.get(idx) {
-            Some(meta) => map_playlist_meta(item.uri(), meta, &me),
-            None => MediaItem {
-                kind: MediaKind::Playlist,
-                id: item
-                    .uri()
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                uri: item.uri().to_string(),
-                name: "Playlist".to_string(),
-                playable: true,
-                ..Default::default()
-            },
+        .map(|(idx, item)| {
+            let uri = item.uri.as_deref().unwrap_or("");
+            match metas.get(idx) {
+                Some(meta) => map_playlist_meta(uri, meta, &me),
+                None => MediaItem {
+                    kind: MediaKind::Playlist,
+                    id: uri.rsplit(':').next().unwrap_or_default().to_string(),
+                    uri: uri.to_string(),
+                    name: "Playlist".to_string(),
+                    playable: true,
+                    ..Default::default()
+                },
+            }
         })
         .collect())
 }
@@ -163,7 +195,7 @@ async fn fetch_playlist_raw(
     let bytes = retry_read(|| api.request(&Method::GET, &endpoint, None, None))
         .await
         .map_err(|e| ApiError::new(ErrorCode::Offline, e.to_string()))?;
-    SelectedListContent::parse_from_bytes(&bytes)
+    SelectedListContent::decode(bytes.as_ref())
         .map_err(|e| ApiError::new(ErrorCode::ProviderIncompatible, e.to_string()))
 }
 
@@ -219,18 +251,20 @@ pub async fn get_playlist_page(
 ) -> Result<CollectionPage, ApiError> {
     let limit = limit.clamp(1, 100);
     let content = fetch_playlist_raw(session, id, offset, limit).await?;
-    let total = content.length().max(0) as usize;
-    let raw_items = &content.contents.items;
+    let total = content.length.unwrap_or(0).max(0) as usize;
+    let raw_items = items_slice(&content);
 
     let track_uris: Vec<String> = raw_items
         .iter()
-        .map(|i| i.uri().to_string())
+        .filter_map(|i| i.uri.as_deref())
         .filter(|u| u.starts_with("spotify:track:"))
+        .map(str::to_string)
         .collect();
     let episode_uris: Vec<String> = raw_items
         .iter()
-        .map(|i| i.uri().to_string())
+        .filter_map(|i| i.uri.as_deref())
         .filter(|u| u.starts_with("spotify:episode:"))
+        .map(str::to_string)
         .collect();
 
     let mut media_map: HashMap<String, MediaItem> = HashMap::new();
@@ -262,9 +296,14 @@ pub async fn get_playlist_page(
         .enumerate()
         .map(|(i, raw)| {
             let source_index = (offset + i) as u32;
-            let uri = raw.uri();
-            let added_at = if raw.attributes.timestamp() > 0 {
-                DateTime::<Utc>::from_timestamp_millis(raw.attributes.timestamp())
+            let uri = raw.uri.as_deref().unwrap_or("");
+            let ts = raw
+                .attributes
+                .as_ref()
+                .and_then(|a| a.timestamp)
+                .unwrap_or(0);
+            let added_at = if ts > 0 {
+                DateTime::<Utc>::from_timestamp_millis(ts)
                     .unwrap_or_default()
                     .to_rfc3339()
             } else {
@@ -310,9 +349,14 @@ pub async fn get_playlist_page(
     sort_entries(&mut entries, sort);
 
     let me = session.username();
-    let owner = content.owner_username().to_string();
+    let owner = content.owner_username.clone().unwrap_or_default();
     let owned = !owner.is_empty() && owner == me;
-    let editable = owned || content.attributes.collaborative();
+    let editable = owned
+        || content
+            .attributes
+            .as_ref()
+            .and_then(|a| a.collaborative)
+            .unwrap_or(false);
     let next_offset = offset + raw_items.len();
     let next_cursor = if next_offset < total && !raw_items.is_empty() {
         next_offset.to_string()
@@ -323,12 +367,20 @@ pub async fn get_playlist_page(
     Ok(CollectionPage {
         collection_key: format!("playlist:{id}"),
         kind: "playlist".to_string(),
-        title: content.attributes.name().to_string(),
+        title: content
+            .attributes
+            .as_ref()
+            .and_then(|a| a.name.clone())
+            .unwrap_or_default(),
         subtitle: format!("{total} items"),
-        description: content.attributes.description().to_string(),
-        artwork_url: playlist_artwork(&content.attributes),
+        description: content
+            .attributes
+            .as_ref()
+            .and_then(|a| a.description.clone())
+            .unwrap_or_default(),
+        artwork_url: playlist_artwork(content.attributes.as_ref()),
         context_uri: format!("spotify:playlist:{id}"),
-        snapshot_id: hex::encode(content.revision()),
+        snapshot_id: hex::encode(rev_bytes(&content)),
         editable,
         owned,
         items: entries,
@@ -348,77 +400,73 @@ pub async fn get_playlist_page(
 }
 
 fn build_changes(session: &SpotifySession, base_revision: &[u8], ops: Vec<Op>) -> ListChanges {
-    let mut info = ChangeInfo::new();
-    info.set_user(session.username());
-    info.set_timestamp(now_ms());
-    let mut changes = ListChanges::new();
-    changes.set_base_revision(base_revision.to_vec());
-    changes.deltas.push(Delta {
-        ops,
-        info: MessageField::some(info),
-        ..Default::default()
-    });
-    changes.set_want_resulting_revisions(true);
-    changes.set_want_sync_result(true);
-    changes
+    ListChanges {
+        base_revision: Some(base_revision.to_vec()),
+        deltas: vec![Delta {
+            base_version: None,
+            ops,
+            info: Some(ChangeInfo {
+                user: Some(session.username()),
+                timestamp: Some(now_ms()),
+            }),
+        }],
+        want_resulting_revisions: Some(true),
+        want_sync_result: Some(true),
+    }
 }
 
 fn proto_item(uri: &str, timestamp: bool, public: Option<bool>) -> Item {
-    let mut item = Item::new();
-    item.set_uri(uri.to_string());
-    let mut attrs = ItemAttributes::new();
-    if timestamp {
-        attrs.set_timestamp(now_ms());
+    Item {
+        uri: Some(uri.to_string()),
+        attributes: Some(ItemAttributes {
+            added_by: None,
+            timestamp: timestamp.then(now_ms),
+            public,
+            item_id: None,
+        }),
     }
-    if let Some(p) = public {
-        attrs.set_public(p);
-    }
-    item.attributes = MessageField::some(attrs);
-    item
 }
 
 fn add_op(items: Vec<Item>, from_index: Option<i32>) -> Op {
-    let mut add = Add::new();
-    add.items = items;
-    match from_index {
-        Some(idx) => add.set_from_index(idx),
-        None => add.set_add_last(true),
+    Op {
+        kind: Some(playlist4::OP_ADD),
+        add: Some(Add {
+            from_index,
+            items,
+            add_last: from_index.is_none().then_some(true),
+            add_first: None,
+        }),
+        ..Default::default()
     }
-    let mut op = Op::new();
-    op.set_kind(Kind::ADD);
-    op.add = MessageField::some(add);
-    op
 }
 
 fn remove_op(index: i32, uri: &str) -> Op {
-    let mut rem = Rem::new();
-    rem.set_from_index(index);
-    rem.set_length(1);
-    rem.items.push(proto_item(uri, false, None));
-    let mut op = Op::new();
-    op.set_kind(Kind::REM);
-    op.rem = MessageField::some(rem);
-    op
+    Op {
+        kind: Some(playlist4::OP_REM),
+        rem: Some(Rem {
+            from_index: Some(index),
+            length: Some(1),
+            items: vec![proto_item(uri, false, None)],
+            items_as_key: None,
+        }),
+        ..Default::default()
+    }
 }
 
 fn rename_op(name: Option<&str>, description: Option<&str>) -> Op {
-    let mut values = ListAttributes::new();
-    if let Some(n) = name {
-        values.set_name(n.to_string());
-    }
-    if let Some(d) = description {
-        values.set_description(d.to_string());
-    }
-    let mut op = Op::new();
-    op.set_kind(Kind::UPDATE_LIST_ATTRIBUTES);
-    op.update_list_attributes = MessageField::some(UpdateListAttributes {
-        new_attributes: MessageField::some(ListAttributesPartialState {
-            values: MessageField::some(values),
-            ..Default::default()
+    Op {
+        kind: Some(playlist4::OP_UPDATE_LIST_ATTRIBUTES),
+        update_list_attributes: Some(UpdateListAttributes {
+            new_attributes: Some(ListAttributesPartialState {
+                values: Some(ListAttributes {
+                    name: name.map(str::to_string),
+                    description: description.map(str::to_string),
+                    ..Default::default()
+                }),
+            }),
         }),
         ..Default::default()
-    });
-    op
+    }
 }
 
 fn parse_playlist_id(id: &str) -> Result<SpotifyId, ApiError> {
@@ -426,7 +474,7 @@ fn parse_playlist_id(id: &str) -> Result<SpotifyId, ApiError> {
         .map_err(|_| ApiError::new(ErrorCode::InvalidRequest, "Invalid playlist ID"))
 }
 
-fn map_mutation_error(err: librespot_core::Error) -> ApiError {
+fn map_mutation_error(err: spotify_native::Error) -> ApiError {
     let msg = err.to_string();
     if msg.contains("HTTP 412") || msg.contains("FailedPrecondition") {
         ApiError::new(
@@ -496,7 +544,7 @@ pub async fn create_playlist(
         editable: true,
         owned: true,
         item_count: 0,
-        snapshot_id: hex::encode(reply.revision()),
+        snapshot_id: hex::encode(rev_bytes(&reply)),
         ..Default::default()
     })
 }
@@ -513,14 +561,18 @@ pub async fn add_items(
     let current = fetch_playlist_raw(session, id, 0, 1).await?;
     let items: Vec<Item> = uris.iter().map(|u| proto_item(u, true, None)).collect();
     let from_index = position.map(|p| p as i32);
-    let changes = build_changes(session, current.revision(), vec![add_op(items, from_index)]);
+    let changes = build_changes(
+        session,
+        rev_bytes(&current),
+        vec![add_op(items, from_index)],
+    );
     let reply = session
         .api()
         .post_playlist_changes(&parse_playlist_id(id)?, &changes)
         .await
         .map_err(map_mutation_error)?;
     *session.caches.rootlist.lock().await = None;
-    Ok(hex::encode(reply.revision()))
+    Ok(hex::encode(rev_bytes(&reply)))
 }
 
 pub async fn remove_items(
@@ -542,16 +594,19 @@ pub async fn remove_items(
         ));
     }
     let head = fetch_playlist_raw(session, id, 0, 1).await?;
-    let total = head.length().max(0) as usize;
+    let total = head.length.unwrap_or(0).max(0) as usize;
     let current = fetch_playlist_raw(session, id, 0, total.max(1)).await?;
-    let current_snap = hex::encode(current.revision());
+    let current_snap = hex::encode(rev_bytes(&current));
     if snapshot_id != current_snap {
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The playlist changed. Reload it before removing tracks.",
         ));
     }
-    let contents: Vec<&str> = current.contents.items.iter().map(|i| i.uri()).collect();
+    let contents: Vec<&str> = items_slice(&current)
+        .iter()
+        .map(|i| i.uri.as_deref().unwrap_or(""))
+        .collect();
     let mut targets: Vec<(i32, String)> = Vec::new();
     for occ in occurrences {
         let idx = occ.source_index as usize;
@@ -564,21 +619,20 @@ pub async fn remove_items(
             ));
         }
     }
-    // Remove highest index first so earlier positions remain valid.
     targets.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
     targets.dedup();
     let ops: Vec<Op> = targets
         .into_iter()
         .map(|(pos, uri)| remove_op(pos, &uri))
         .collect();
-    let changes = build_changes(session, current.revision(), ops);
+    let changes = build_changes(session, rev_bytes(&current), ops);
     let reply = session
         .api()
         .post_playlist_changes(&parse_playlist_id(id)?, &changes)
         .await
         .map_err(map_mutation_error)?;
     *session.caches.rootlist.lock().await = None;
-    Ok(hex::encode(reply.revision()))
+    Ok(hex::encode(rev_bytes(&reply)))
 }
 
 pub async fn reorder_items(
@@ -602,14 +656,14 @@ pub async fn reorder_items(
         ));
     }
     let current = fetch_playlist_raw(session, id, 0, 1).await?;
-    let current_snap = hex::encode(current.revision());
+    let current_snap = hex::encode(rev_bytes(&current));
     if snapshot_id != current_snap {
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The playlist changed. Reload it before reordering tracks.",
         ));
     }
-    let total = current.length().max(0) as u32;
+    let total = current.length.unwrap_or(0).max(0) as u32;
     let length = range_length;
     if range_start.saturating_add(length) > total
         || insert_before > total
@@ -620,20 +674,22 @@ pub async fn reorder_items(
             "Invalid playlist reorder indices",
         ));
     }
-    let mut mov = Mov::new();
-    mov.set_from_index(range_start as i32);
-    mov.set_length(length as i32);
-    mov.set_to_index(insert_before as i32);
-    let mut op = Op::new();
-    op.set_kind(Kind::MOV);
-    op.mov = MessageField::some(mov);
-    let changes = build_changes(session, current.revision(), vec![op]);
+    let op = Op {
+        kind: Some(playlist4::OP_MOV),
+        mov: Some(Mov {
+            from_index: Some(range_start as i32),
+            length: Some(length as i32),
+            to_index: Some(insert_before as i32),
+        }),
+        ..Default::default()
+    };
+    let changes = build_changes(session, rev_bytes(&current), vec![op]);
     let reply = session
         .api()
         .post_playlist_changes(&parse_playlist_id(id)?, &changes)
         .await
         .map_err(map_mutation_error)?;
-    Ok(hex::encode(reply.revision()))
+    Ok(hex::encode(rev_bytes(&reply)))
 }
 
 pub async fn make_editable_copy(
@@ -642,12 +698,22 @@ pub async fn make_editable_copy(
     name_override: Option<&str>,
 ) -> Result<(MediaItem, u32, u32, bool), ApiError> {
     let head = fetch_playlist_raw(session, source_id, 0, 1).await?;
-    let total = head.length().max(0) as usize;
-    let initial_rev = head.revision().to_vec();
+    let total = head.length.unwrap_or(0).max(0) as usize;
+    let initial_rev = rev_bytes(&head).to_vec();
+    let head_name = head
+        .attributes
+        .as_ref()
+        .and_then(|a| a.name.as_deref())
+        .unwrap_or("");
+    let head_desc = head
+        .attributes
+        .as_ref()
+        .and_then(|a| a.description.as_deref())
+        .unwrap_or("");
     let title = name_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| head.attributes.name())
+        .unwrap_or(head_name)
         .to_string();
 
     let mut copyable_uris = Vec::new();
@@ -655,27 +721,28 @@ pub async fn make_editable_copy(
     let mut offset = 0;
     while offset < total {
         let page = fetch_playlist_raw(session, source_id, offset, 100).await?;
-        if page.revision() != initial_rev.as_slice() {
+        if rev_bytes(&page) != initial_rev.as_slice() {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "Source playlist changed while copying. Try again.",
             ));
         }
-        if page.contents.items.is_empty() {
+        let page_items = items_slice(&page);
+        if page_items.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "Source playlist returned an incomplete page while copying. Try again.",
             ));
         }
-        for item in &page.contents.items {
-            let u = item.uri();
+        for item in page_items {
+            let u = item.uri.as_deref().unwrap_or("");
             if u.starts_with("spotify:track:") || u.starts_with("spotify:episode:") {
                 copyable_uris.push(u.to_string());
             } else {
                 omitted = omitted.saturating_add(1);
             }
         }
-        offset += page.contents.items.len();
+        offset += page_items.len();
     }
     if offset != total || copyable_uris.len() + omitted as usize != total {
         return Err(ApiError::new(
@@ -684,21 +751,18 @@ pub async fn make_editable_copy(
         ));
     }
 
-    let mut created =
-        create_playlist(session, &title, head.attributes.description(), false).await?;
+    let mut created = create_playlist(session, &title, head_desc, false).await?;
     for chunk in copyable_uris.chunks(100) {
         let snap = add_items(session, &created.id, chunk, None).await?;
         created.snapshot_id = snap;
     }
     created.item_count = copyable_uris.len() as u32;
 
-    // Verify destination item count AND source revision, and only unlist the
-    // original when zero items were omitted so content is never lost (H16).
     let created_head = fetch_playlist_raw(session, &created.id, 0, 1).await?;
-    let dest_verified = created_head.length().max(0) as usize == copyable_uris.len();
+    let dest_verified = created_head.length.unwrap_or(0).max(0) as usize == copyable_uris.len();
     let final_head = fetch_playlist_raw(session, source_id, 0, 1).await?;
     let original_removed =
-        if dest_verified && omitted == 0 && final_head.revision() == initial_rev.as_slice() {
+        if dest_verified && omitted == 0 && rev_bytes(&final_head) == initial_rev.as_slice() {
             let original_uri = format!("spotify:playlist:{source_id}");
             unlist(session, &original_uri).await.unwrap_or(false)
         } else {
@@ -720,7 +784,7 @@ async fn add_to_rootlist(
     let current = rootlist(session, true).await?;
     let changes = build_changes(
         session,
-        current.revision(),
+        rev_bytes(&current),
         vec![add_op(vec![proto_item(uri, true, public)], Some(0))],
     );
     session
@@ -742,17 +806,15 @@ pub async fn list(session: &SpotifySession, uri: &str) -> Result<(), ApiError> {
 
 pub async fn unlist(session: &SpotifySession, uri: &str) -> Result<bool, ApiError> {
     let current = rootlist(session, true).await?;
-    let Some(pos) = current
-        .contents
-        .items
+    let Some(pos) = items_slice(&current)
         .iter()
-        .position(|item| item.uri() == uri)
+        .position(|item| item.uri.as_deref() == Some(uri))
     else {
         return Ok(false);
     };
     let changes = build_changes(
         session,
-        current.revision(),
+        rev_bytes(&current),
         vec![remove_op(pos as i32, uri)],
     );
     session

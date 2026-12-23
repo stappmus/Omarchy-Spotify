@@ -3,11 +3,11 @@
 //! local resume preview, and local listening history.
 
 use anyhow::{Context, Result, bail};
-use librespot_core::authentication::Credentials;
-use librespot_protocol::authentication::AuthenticationType;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use spotify_core::protocol::{BootstrapHint, CollectionEntry, ObservationMode, ResumePreview};
+use spotify_native::Credentials;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -48,7 +48,7 @@ impl fmt::Debug for StoredCredentials {
 }
 
 impl StoredCredentials {
-    pub fn from_librespot(creds: &Credentials) -> Result<Self> {
+    pub fn from_native(creds: &Credentials) -> Result<Self> {
         let username = creds
             .username
             .clone()
@@ -57,17 +57,15 @@ impl StoredCredentials {
         Ok(Self {
             schema_version: 1,
             username,
-            auth_type: protobuf::Enum::value(&creds.auth_type),
+            auth_type: creds.auth_type,
             auth_data: creds.auth_data.clone(),
         })
     }
 
-    pub fn to_librespot(&self) -> Result<Credentials> {
-        let auth_type = <AuthenticationType as protobuf::Enum>::from_i32(self.auth_type)
-            .context("unknown stored credential auth_type")?;
+    pub fn to_native(&self) -> Result<Credentials> {
         Ok(Credentials {
             username: Some(self.username.clone()),
-            auth_type,
+            auth_type: self.auth_type,
             auth_data: self.auth_data.clone(),
         })
     }
@@ -283,12 +281,41 @@ impl CredentialVault {
 
     fn read_v1_credentials(&self) -> Option<StoredCredentials> {
         let v1_path = self.v1_credentials_path();
-        Self::read_private_checked(&v1_path).ok().flatten()?;
-        let cache =
-            librespot_core::cache::Cache::new(Some(self.state_dir.join("oauth")), None, None, None)
-                .ok()?;
-        let creds = cache.credentials()?;
-        StoredCredentials::from_librespot(&creds).ok()
+        let bytes = Self::read_private_checked(&v1_path).ok().flatten()?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let username = val["username"]
+            .as_str()
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let auth_type = if let Some(n) = val["auth_type"].as_i64() {
+            n as i32
+        } else {
+            match val["auth_type"].as_str()? {
+                "AUTHENTICATION_USER_PASS" => 0,
+                "AUTHENTICATION_STORED_SPOTIFY_CREDENTIALS" => 1,
+                "AUTHENTICATION_STORED_FACEBOOK_CREDENTIALS" => 2,
+                "AUTHENTICATION_SPOTIFY_TOKEN" => 3,
+                "AUTHENTICATION_FACEBOOK_TOKEN" => 4,
+                _ => return None,
+            }
+        };
+        let auth_data = if let Some(s) = val["auth_data"].as_str() {
+            BASE64.decode(s).ok()?
+        } else {
+            let arr = val["auth_data"].as_array()?;
+            arr.iter()
+                .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect::<Option<Vec<u8>>>()?
+        };
+        if auth_data.is_empty() {
+            return None;
+        }
+        Some(StoredCredentials {
+            schema_version: 1,
+            username,
+            auth_type,
+            auth_data,
+        })
     }
 
     /// Strictly read-only check whether stored credentials exist (v2 or migratable v1.1).

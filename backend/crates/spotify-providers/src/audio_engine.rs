@@ -1,61 +1,33 @@
-//! Isolated same-binary local audio worker (`AudioEngine` abstraction).
+//! Single-session native local audio engine (`WorkerAudioEngine`).
 //!
-//! A single-owner `WorkerSupervisor` task manages the `/proc/self/exe audio-worker`
-//! child process over private stdin/stdout pipes. Audio/PipeWire failures or
-//! librespot `process::exit` paths remain isolated from browsing and remote
-//! control, every worker instance carries a monotonic `worker_gen`, and every
-//! playback command is acknowledged via `cmd_id`.
+//! Runs `spotify_native::NativeAudioController` directly on the daemon's single
+//! `NativeSession` (no duplicate AP login, no duplicate dealer WebSocket, no
+//! `/proc/self/exe` subprocess hack). Stopping playback tears down the audio
+//! decode/PulseAudio thread and frees 100% of decoder and sink buffers.
 
-use anyhow::{Context, Result, anyhow, bail};
-use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
-use librespot_core::{
-    SpotifyUri,
-    authentication::Credentials,
-    cache::Cache,
-    config::{DeviceType, SessionConfig},
-    session::Session,
-};
-use librespot_metadata::audio::{AudioItem, UniqueFields};
-use librespot_playback::{
-    audio_backend,
-    config::{AudioFormat, Bitrate, PlayerConfig},
-    mixer::{self, MixerConfig},
-    player::{Player, PlayerEvent},
-};
-use librespot_protocol::authentication::AuthenticationType;
+use anyhow::{Result, anyhow};
 use spotify_core::artwork::validate_artwork_url;
 use spotify_core::protocol::{
     AlbumRef, ArtistRef, MediaItem, MediaKind, PlaybackStatus, ReceiverLifecycle, RepeatMode,
 };
-use spotify_core::worker_protocol::{WorkerCommand, WorkerEvent};
-use std::collections::HashMap;
+use spotify_core::worker_protocol::WorkerEvent;
+use spotify_native::{
+    LoadedMediaMeta, NativeAudioController, NativePlayerCommand, NativePlayerConfig,
+    NativePlayerEvent, NativeRepeat, NativeSession,
+};
 use std::fmt;
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::time::Instant;
-
-const AUDIO_KEY_UNAVAILABLE_MESSAGE: &str = "Spotify did not provide the audio key required to play this track on this computer. Try another Spotify Connect device.";
-const WORKER_START_TIMEOUT: Duration = Duration::from_secs(12);
-const WORKER_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct WorkerStartConfig {
     pub account_gen: u64,
-    pub device_id: String,
+    pub session: Arc<NativeSession>,
     pub device_name: String,
     pub bitrate_kbps: u16,
     pub cache_dir: String,
-    pub username: String,
-    pub auth_type: i32,
-    pub auth_data: Vec<u8>,
     pub initial_volume: u16,
 }
 
@@ -63,10 +35,8 @@ impl fmt::Debug for WorkerStartConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkerStartConfig")
             .field("account_gen", &self.account_gen)
-            .field("device_id", &self.device_id)
             .field("device_name", &self.device_name)
             .field("bitrate_kbps", &self.bitrate_kbps)
-            .field("credentials", &"[redacted]")
             .finish()
     }
 }
@@ -106,22 +76,25 @@ pub enum WorkerPayload {
 }
 
 impl WorkerPayload {
-    fn into_command(self, cmd_id: u64) -> WorkerCommand {
+    fn into_native(self) -> NativePlayerCommand {
         match self {
-            Self::Activate => WorkerCommand::Activate { cmd_id },
-            Self::Play => WorkerCommand::Play { cmd_id },
-            Self::Pause => WorkerCommand::Pause { cmd_id },
-            Self::Toggle => WorkerCommand::Toggle { cmd_id },
-            Self::Stop => WorkerCommand::Stop { cmd_id },
-            Self::Next => WorkerCommand::Next { cmd_id },
-            Self::Previous => WorkerCommand::Previous { cmd_id },
-            Self::Seek { position_ms } => WorkerCommand::Seek {
-                cmd_id,
-                position_ms,
+            Self::Activate => NativePlayerCommand::Activate,
+            Self::Play => NativePlayerCommand::Play,
+            Self::Pause => NativePlayerCommand::Pause,
+            Self::Toggle => NativePlayerCommand::Toggle,
+            Self::Stop => NativePlayerCommand::Stop,
+            Self::Next => NativePlayerCommand::Next,
+            Self::Previous => NativePlayerCommand::Previous,
+            Self::Seek { position_ms } => NativePlayerCommand::Seek { position_ms },
+            Self::SetVolume { volume } => NativePlayerCommand::SetVolume { volume },
+            Self::SetShuffle { enabled } => NativePlayerCommand::SetShuffle { enabled },
+            Self::SetRepeat { mode } => NativePlayerCommand::SetRepeat {
+                mode: match mode {
+                    RepeatMode::Off => NativeRepeat::Off,
+                    RepeatMode::Context => NativeRepeat::Context,
+                    RepeatMode::Track => NativeRepeat::Track,
+                },
             },
-            Self::SetVolume { volume } => WorkerCommand::SetVolume { cmd_id, volume },
-            Self::SetShuffle { enabled } => WorkerCommand::SetShuffle { cmd_id, enabled },
-            Self::SetRepeat { mode } => WorkerCommand::SetRepeat { cmd_id, mode },
             Self::Load {
                 context_uri,
                 uris,
@@ -129,8 +102,7 @@ impl WorkerPayload {
                 offset_index,
                 position_ms,
                 play,
-            } => WorkerCommand::Load {
-                cmd_id,
+            } => NativePlayerCommand::Load {
                 context_uri,
                 uris,
                 offset_uri,
@@ -138,7 +110,7 @@ impl WorkerPayload {
                 position_ms,
                 play,
             },
-            Self::AddToQueue { uri } => WorkerCommand::AddToQueue { cmd_id, uri },
+            Self::AddToQueue { uri } => NativePlayerCommand::AddToQueue { uri },
         }
     }
 }
@@ -158,19 +130,13 @@ enum SupervisorCmd {
     },
 }
 
-struct ActiveWorker {
+struct ActiveReceiver {
     worker_gen: u64,
     account_gen: u64,
-    child: Child,
-    stdin: ChildStdin,
-    stdout_lines: Lines<BufReader<ChildStdout>>,
-    lifecycle: ReceiverLifecycle,
-    ready_waiters: Vec<oneshot::Sender<Result<u64>>>,
-    pending_cmds: HashMap<u64, oneshot::Sender<Result<()>>>,
-    start_deadline: Option<Instant>,
+    controller: NativeAudioController,
+    event_task: tokio::task::JoinHandle<()>,
 }
 
-/// Daemon-side handle communicating with the single-owner `WorkerSupervisor` task.
 #[derive(Clone)]
 pub struct WorkerAudioEngine {
     tx: mpsc::Sender<SupervisorCmd>,
@@ -222,8 +188,6 @@ impl WorkerAudioEngine {
         self.current_gen.load(Ordering::Acquire)
     }
 
-    /// Starts the isolated audio worker if not already running (single-flight)
-    /// and waits until it reports `Ready` or fails/times out.
     pub async fn start(&self, config: WorkerStartConfig, restart: bool) -> Result<u64> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
@@ -233,14 +197,12 @@ impl WorkerAudioEngine {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| anyhow!("audio worker supervisor is unavailable"))?;
+            .map_err(|_| anyhow!("audio supervisor unavailable"))?;
         reply_rx
             .await
-            .map_err(|_| anyhow!("audio worker supervisor dropped startup reply"))?
+            .map_err(|_| anyhow!("audio supervisor dropped start reply"))?
     }
 
-    /// Sends a playback command to the running worker and awaits its explicit
-    /// `CommandResult` acknowledgment (or fails on timeout / worker exit).
     pub async fn send(&self, payload: WorkerPayload) -> Result<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
@@ -249,11 +211,10 @@ impl WorkerAudioEngine {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| anyhow!("audio worker supervisor is unavailable"))?;
-        tokio::time::timeout(WORKER_CMD_TIMEOUT, reply_rx)
+            .map_err(|_| anyhow!("audio supervisor unavailable"))?;
+        reply_rx
             .await
-            .map_err(|_| anyhow!("local audio worker timed out acknowledging command"))?
-            .map_err(|_| anyhow!("local audio worker exited before acknowledging command"))?
+            .map_err(|_| anyhow!("audio supervisor dropped command reply"))?
     }
 
     pub async fn stop(&self) {
@@ -275,150 +236,41 @@ impl Default for WorkerAudioEngine {
     }
 }
 
-fn self_exe_path() -> PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        PathBuf::from("/proc/self/exe")
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/proc/self/exe"))
-    }
-}
-
-async fn write_worker_cmd(stdin: &mut ChildStdin, cmd: &WorkerCommand) -> Result<()> {
-    let mut bytes = serde_json::to_vec(cmd)?;
-    bytes.push(b'\n');
-    stdin.write_all(&bytes).await?;
-    stdin.flush().await?;
-    Ok(())
-}
-
-async fn teardown_worker(
-    mut worker: ActiveWorker,
-    reason: &str,
-    lifecycle_tx: &watch::Sender<ReceiverLifecycle>,
-    current_gen: &AtomicU64,
-    events: &broadcast::Sender<WorkerEvent>,
-    emit_stopped: bool,
-) {
-    for waiter in worker.ready_waiters.drain(..) {
-        let _ = waiter.send(Err(anyhow!("{reason}")));
-    }
-    for (_, waiter) in worker.pending_cmds.drain() {
-        let _ = waiter.send(Err(anyhow!("{reason}")));
-    }
-    let _ = write_worker_cmd(&mut worker.stdin, &WorkerCommand::Shutdown).await;
-    drop(worker.stdin);
-    if tokio::time::timeout(Duration::from_secs(2), worker.child.wait())
-        .await
-        .is_err()
-    {
-        let _ = worker.child.kill().await;
-        let _ = worker.child.wait().await;
-    }
-    current_gen.store(0, Ordering::Release);
-    let _ = lifecycle_tx.send(ReceiverLifecycle::Stopped);
-    if emit_stopped {
-        let _ = events.send(WorkerEvent::Lifecycle {
-            worker_gen: worker.worker_gen,
-            lifecycle: ReceiverLifecycle::Stopped,
-            error_code: String::new(),
-            error_message: String::new(),
-        });
-    }
-}
-
 async fn supervisor_loop(
-    mut cmd_rx: mpsc::Receiver<SupervisorCmd>,
+    mut rx: mpsc::Receiver<SupervisorCmd>,
     events: broadcast::Sender<WorkerEvent>,
     lifecycle_tx: watch::Sender<ReceiverLifecycle>,
     current_gen: Arc<AtomicU64>,
 ) {
-    let mut active: Option<ActiveWorker> = None;
-    let mut next_worker_gen: u64 = 0;
-    let mut next_cmd_id: u64 = 0;
+    let mut next_gen: u64 = 0;
+    let mut active: Option<ActiveReceiver> = None;
+    let (exited_tx, mut exited_rx) = mpsc::unbounded_channel::<(u64, Option<String>)>();
 
     loop {
-        let deadline = active.as_ref().and_then(|w| w.start_deadline);
         tokio::select! {
-            maybe_cmd = cmd_rx.recv() => {
-                let Some(cmd) = maybe_cmd else {
-                    if let Some(worker) = active.take() {
-                        teardown_worker(worker, "supervisor shutting down", &lifecycle_tx, &current_gen, &events, false).await;
-                    }
-                    break;
-                };
+            cmd = rx.recv() => {
+                let Some(cmd) = cmd else { break };
                 match cmd {
-                    SupervisorCmd::Start { config, restart, reply } => {
+                    SupervisorCmd::Start {
+                        config,
+                        restart,
+                        reply,
+                    } => {
                         if !restart
-                            && let Some(worker) = active.as_mut()
-                            && worker.account_gen == config.account_gen
+                            && let Some(ref cur) = active
+                            && cur.account_gen == config.account_gen
+                            && !cur.controller.is_finished()
                         {
-                            match worker.lifecycle {
-                                ReceiverLifecycle::Ready => {
-                                    let _ = reply.send(Ok(worker.worker_gen));
-                                    continue;
-                                }
-                                ReceiverLifecycle::Starting => {
-                                    worker.ready_waiters.push(reply);
-                                    continue;
-                                }
-                                ReceiverLifecycle::Stopped
-                                | ReceiverLifecycle::Recovering
-                                | ReceiverLifecycle::Error => {}
-                            }
+                            let _ = reply.send(Ok(cur.worker_gen));
+                            continue;
                         }
                         if let Some(old) = active.take() {
-                            teardown_worker(old, "local audio worker restarted", &lifecycle_tx, &current_gen, &events, true).await;
+                            old.event_task.abort();
+                            old.controller.shutdown_and_wait().await;
                         }
-                        next_worker_gen = next_worker_gen.wrapping_add(1).max(1);
-                        let worker_gen = next_worker_gen;
-                        let spawn_res = Command::new(self_exe_path())
-                            .arg("audio-worker")
-                            .env("PULSE_LATENCY_MSEC", "30")
-                            .env("TOKIO_WORKER_THREADS", "2")
-                            .stdin(Stdio::piped())
-                            .stdout(Stdio::piped())
-                            .stderr(Stdio::inherit())
-                            .kill_on_drop(true)
-                            .spawn();
-                        let mut child = match spawn_res {
-                            Ok(child) => child,
-                            Err(err) => {
-                                let _ = reply.send(Err(anyhow!("failed to spawn isolated audio worker: {err}")));
-                                continue;
-                            }
-                        };
-                        let Some(mut stdin) = child.stdin.take() else {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            let _ = reply.send(Err(anyhow!("audio worker stdin missing")));
-                            continue;
-                        };
-                        let Some(stdout) = child.stdout.take() else {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            let _ = reply.send(Err(anyhow!("audio worker stdout missing")));
-                            continue;
-                        };
-                        let start_cmd = WorkerCommand::Start {
-                            worker_gen,
-                            device_id: config.device_id,
-                            device_name: config.device_name,
-                            bitrate_kbps: config.bitrate_kbps,
-                            cache_dir: config.cache_dir,
-                            username: config.username,
-                            auth_type: config.auth_type,
-                            auth_data: config.auth_data,
-                            initial_volume: config.initial_volume,
-                        };
-                        if let Err(err) = write_worker_cmd(&mut stdin, &start_cmd).await {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            let _ = reply.send(Err(anyhow!("failed to initialize audio worker: {err}")));
-                            continue;
-                        }
+
+                        next_gen = next_gen.saturating_add(1);
+                        let worker_gen = next_gen;
                         current_gen.store(worker_gen, Ordering::Release);
                         let _ = lifecycle_tx.send(ReceiverLifecycle::Starting);
                         let _ = events.send(WorkerEvent::Lifecycle {
@@ -427,467 +279,105 @@ async fn supervisor_loop(
                             error_code: String::new(),
                             error_message: String::new(),
                         });
-                        active = Some(ActiveWorker {
+
+                        let native_cfg = NativePlayerConfig {
+                            device_name: config.device_name,
+                            bitrate_kbps: config.bitrate_kbps,
+                            cache_dir: PathBuf::from(config.cache_dir),
+                            initial_volume: config.initial_volume,
+                        };
+                        let (controller, evt_rx) =
+                            NativeAudioController::start(Arc::clone(&config.session), native_cfg);
+                        let event_task = tokio::spawn(forward_native_events(
+                            worker_gen,
+                            evt_rx,
+                            events.clone(),
+                            exited_tx.clone(),
+                            config.initial_volume,
+                        ));
+
+                        active = Some(ActiveReceiver {
                             worker_gen,
                             account_gen: config.account_gen,
-                            child,
-                            stdin,
-                            stdout_lines: BufReader::new(stdout).lines(),
-                            lifecycle: ReceiverLifecycle::Starting,
-                            ready_waiters: vec![reply],
-                            pending_cmds: HashMap::new(),
-                            start_deadline: Some(Instant::now() + WORKER_START_TIMEOUT),
+                            controller,
+                            event_task,
                         });
+                        let _ = lifecycle_tx.send(ReceiverLifecycle::Ready);
+                        let _ = events.send(WorkerEvent::Lifecycle {
+                            worker_gen,
+                            lifecycle: ReceiverLifecycle::Ready,
+                            error_code: String::new(),
+                            error_message: String::new(),
+                        });
+                        let _ = reply.send(Ok(worker_gen));
                     }
                     SupervisorCmd::Send { payload, reply } => {
-                        let Some(worker) = active.as_mut() else {
-                            let _ = reply.send(Err(anyhow!("local audio worker is not running")));
-                            continue;
+                        let res = match active.as_ref() {
+                            Some(cur) if !cur.controller.is_finished() => cur
+                                .controller
+                                .send(payload.into_native())
+                                .map_err(|e| anyhow!(e.to_string())),
+                            _ => Err(anyhow!("local audio receiver is not running")),
                         };
-                        if worker.lifecycle != ReceiverLifecycle::Ready {
-                            let _ = reply.send(Err(anyhow!("local audio worker is not ready yet")));
-                            continue;
-                        }
-                        next_cmd_id = next_cmd_id.wrapping_add(1).max(1);
-                        let cmd_id = next_cmd_id;
-                        let cmd = payload.into_command(cmd_id);
-                        if let Err(err) = write_worker_cmd(&mut worker.stdin, &cmd).await {
-                            let _ = reply.send(Err(anyhow!("failed to write worker command: {err}")));
-                            let dead = active.take().unwrap();
-                            teardown_worker(dead, "local audio worker pipe broken", &lifecycle_tx, &current_gen, &events, true).await;
-                            continue;
-                        }
-                        worker.pending_cmds.insert(cmd_id, reply);
+                        let _ = reply.send(res);
                     }
                     SupervisorCmd::Stop { reply } => {
-                        if let Some(worker) = active.take() {
-                            teardown_worker(worker, "local audio worker stopped", &lifecycle_tx, &current_gen, &events, true).await;
+                        if let Some(old) = active.take() {
+                            old.event_task.abort();
+                            old.controller.shutdown_and_wait().await;
+                            let _ = lifecycle_tx.send(ReceiverLifecycle::Stopped);
+                            let _ = events.send(WorkerEvent::Lifecycle {
+                                worker_gen: old.worker_gen,
+                                lifecycle: ReceiverLifecycle::Stopped,
+                                error_code: String::new(),
+                                error_message: String::new(),
+                            });
+                        } else {
+                            let _ = lifecycle_tx.send(ReceiverLifecycle::Stopped);
                         }
                         let _ = reply.send(());
                     }
                 }
             }
-            line_res = async {
-                active.as_mut().unwrap().stdout_lines.next_line().await
-            }, if active.is_some() => {
-                match line_res {
-                    Ok(Some(raw)) => {
-                        let Ok(evt) = serde_json::from_str::<WorkerEvent>(&raw) else {
-                            continue;
-                        };
-                        let expected_gen = active.as_ref().map(|w| w.worker_gen).unwrap_or(0);
-                        if evt.worker_gen() != expected_gen {
-                            continue;
-                        }
-                        let mut should_teardown: Option<String> = None;
-                        if let Some(worker) = active.as_mut() {
-                            match &evt {
-                                WorkerEvent::Lifecycle { lifecycle, error_message, .. } => {
-                                    worker.lifecycle = *lifecycle;
-                                    let _ = lifecycle_tx.send(*lifecycle);
-                                    if *lifecycle == ReceiverLifecycle::Ready {
-                                        worker.start_deadline = None;
-                                        for waiter in worker.ready_waiters.drain(..) {
-                                            let _ = waiter.send(Ok(worker.worker_gen));
-                                        }
-                                    } else if *lifecycle == ReceiverLifecycle::Error {
-                                        worker.start_deadline = None;
-                                        let msg = if error_message.is_empty() {
-                                            "Local audio worker failed to start".to_string()
-                                        } else {
-                                            error_message.clone()
-                                        };
-                                        for waiter in worker.ready_waiters.drain(..) {
-                                            let _ = waiter.send(Err(anyhow!("{msg}")));
-                                        }
-                                        should_teardown = Some(msg);
-                                    }
-                                }
-                                WorkerEvent::CommandResult { cmd_id, ok, error_message, .. } => {
-                                    if let Some(waiter) = worker.pending_cmds.remove(cmd_id) {
-                                        if *ok {
-                                            let _ = waiter.send(Ok(()));
-                                        } else {
-                                            let msg = if error_message.is_empty() {
-                                                "Local playback command failed".to_string()
-                                            } else {
-                                                error_message.clone()
-                                            };
-                                            let _ = waiter.send(Err(anyhow!("{msg}")));
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        let _ = events.send(evt);
-                        if let Some(reason) = should_teardown
-                            && let Some(dead) = active.take() {
-                                teardown_worker(dead, &reason, &lifecycle_tx, &current_gen, &events, false).await;
-                            }
-                    }
-                    Ok(None) | Err(_) => {
-                        if let Some(dead) = active.take() {
-                            if dead.lifecycle == ReceiverLifecycle::Ready {
-                                let _ = events.send(WorkerEvent::SessionDisconnected {
-                                    worker_gen: dead.worker_gen,
-                                    reason: "Local audio worker exited unexpectedly".into(),
-                                });
-                            }
-                            teardown_worker(dead, "local audio worker exited unexpectedly", &lifecycle_tx, &current_gen, &events, true).await;
-                        }
-                    }
-                }
-            }
-            _ = async {
-                tokio::time::sleep_until(deadline.unwrap()).await
-            }, if deadline.is_some() => {
-                if let Some(dead) = active.take() {
-                    let worker_gen = dead.worker_gen;
+            Some((exited_gen, reason)) = exited_rx.recv() => {
+                if active.as_ref().is_some_and(|a| a.worker_gen == exited_gen)
+                    && let Some(old) = active.take()
+                {
+                    old.controller.shutdown_and_wait().await;
+                    let (lifecycle, error_code, error_message) = match reason {
+                        Some(msg) if !msg.is_empty() => (
+                            ReceiverLifecycle::Error,
+                            "worker_disconnected".to_string(),
+                            msg,
+                        ),
+                        _ => (ReceiverLifecycle::Stopped, String::new(), String::new()),
+                    };
+                    let _ = lifecycle_tx.send(lifecycle);
                     let _ = events.send(WorkerEvent::Lifecycle {
-                        worker_gen,
-                        lifecycle: ReceiverLifecycle::Error,
-                        error_code: "receiver_error".into(),
-                        error_message: "Local playback timed out while starting.".into(),
+                        worker_gen: old.worker_gen,
+                        lifecycle,
+                        error_code,
+                        error_message,
                     });
-                    teardown_worker(dead, "local audio worker timed out while starting", &lifecycle_tx, &current_gen, &events, true).await;
                 }
             }
         }
     }
-}
 
-/// Entry point executed inside the isolated `audio-worker` child process.
-pub async fn run_audio_worker() -> Result<()> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let Some(first_line) = lines.next_line().await? else {
-        return Ok(());
-    };
-    let start_cmd: WorkerCommand =
-        serde_json::from_str(&first_line).context("expected WorkerCommand::Start")?;
-    let WorkerCommand::Start {
-        worker_gen,
-        device_id,
-        device_name,
-        bitrate_kbps,
-        cache_dir,
-        username,
-        auth_type,
-        auth_data,
-        initial_volume,
-    } = start_cmd
-    else {
-        bail!("first worker message must be Start");
-    };
-
-    let (out_tx, mut out_rx) = mpsc::channel::<WorkerEvent>(128);
-    let writer = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        while let Some(evt) = out_rx.recv().await {
-            if let Ok(mut bytes) = serde_json::to_vec(&evt) {
-                bytes.push(b'\n');
-                if stdout.write_all(&bytes).await.is_err() {
-                    break;
-                }
-                let _ = stdout.flush().await;
-            }
-        }
-    });
-
-    let _ = out_tx
-        .send(WorkerEvent::Lifecycle {
-            worker_gen,
-            lifecycle: ReceiverLifecycle::Starting,
-            error_code: String::new(),
-            error_message: String::new(),
-        })
-        .await;
-
-    let auth_type =
-        <AuthenticationType as protobuf::Enum>::from_i32(auth_type).context("invalid auth_type")?;
-    let credentials = Credentials {
-        username: Some(username),
-        auth_type,
-        auth_data,
-    };
-
-    // Pass `None` for credentials_location so librespot NEVER writes credentials
-    // directly behind the daemon's CredentialVault.
-    let audio_dir = PathBuf::from(&cache_dir);
-    let _ = std::fs::create_dir_all(&audio_dir);
-    let runtime_cache = Cache::new(
-        None::<&std::path::Path>,
-        Some(audio_dir.as_path()),
-        Some(audio_dir.as_path()),
-        Some(1_073_741_824),
-    )
-    .context("failed to open audio cache")?;
-
-    let mut session_config = SessionConfig {
-        device_id,
-        ap_port: Some(443),
-        autoplay: Some(true),
-        ..SessionConfig::default()
-    };
-    session_config.tmp_dir = std::env::temp_dir();
-
-    let bitrate = match bitrate_kbps {
-        96 => Bitrate::Bitrate96,
-        160 => Bitrate::Bitrate160,
-        _ => Bitrate::Bitrate320,
-    };
-    let mut player_config = PlayerConfig {
-        bitrate,
-        position_update_interval: Some(Duration::from_secs(1)),
-        ..PlayerConfig::default()
-    };
-    player_config.gapless = true;
-
-    let sink_builder = audio_backend::find(Some("pulseaudio".to_string()))
-        .ok_or_else(|| anyhow::anyhow!("pulseaudio backend was not compiled in"))?;
-    let mixer_builder = mixer::find(Some("softvol"))
-        .ok_or_else(|| anyhow::anyhow!("soft volume mixer was not compiled in"))?;
-    let mixer = mixer_builder(MixerConfig::default()).context("failed to create soft mixer")?;
-
-    let session = Session::new(session_config, Some(runtime_cache));
-    let player = Player::new(
-        player_config,
-        session.clone(),
-        mixer.get_soft_volume(),
-        move || sink_builder(None, AudioFormat::S16),
-    );
-    let events = player.get_player_event_channel();
-
-    let connect_config = ConnectConfig {
-        name: device_name,
-        device_type: DeviceType::Computer,
-        initial_volume,
-        disable_volume: false,
-        volume_steps: 64,
-        ..ConnectConfig::default()
-    };
-
-    let (spirc, spirc_task) = match Spirc::new(
-        connect_config,
-        session.clone(),
-        credentials,
-        Arc::clone(&player),
-        Arc::clone(&mixer),
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(err) => {
-            let _ = out_tx
-                .send(WorkerEvent::Lifecycle {
-                    worker_gen,
-                    lifecycle: ReceiverLifecycle::Error,
-                    error_code: "receiver_error".into(),
-                    error_message: format!("Local playback failed to connect: {err}"),
-                })
-                .await;
-            drop(out_tx);
-            let _ = writer.await;
-            return Err(err.into());
-        }
-    };
-    let spirc = Arc::new(spirc);
-
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-    let evt_tx = out_tx.clone();
-    let event_task = tokio::spawn(forward_player_events(
-        worker_gen,
-        events,
-        evt_tx,
-        initial_volume,
-    ));
-    let spirc_handle = tokio::spawn(spirc_task);
-    // Allow spirc_task to enter its poll loop before announcing Ready (H7).
-    tokio::task::yield_now().await;
-
-    let _ = out_tx
-        .send(WorkerEvent::Lifecycle {
-            worker_gen,
-            lifecycle: ReceiverLifecycle::Ready,
-            error_code: String::new(),
-            error_message: String::new(),
-        })
-        .await;
-
-    let spirc_cmd = Arc::clone(&spirc);
-    let cmd_out = out_tx.clone();
-    let cmd_task = tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(cmd) = serde_json::from_str::<WorkerCommand>(&line) else {
-                continue;
-            };
-            if matches!(cmd, WorkerCommand::Shutdown) {
-                let _ = spirc_cmd.disconnect(false);
-                let _ = spirc_cmd.shutdown();
-                let _ = shutdown_tx.send(true);
-                break;
-            }
-            let cmd_id = command_id(&cmd);
-            let result = execute_worker_command(&spirc_cmd, cmd);
-            if let Some(cmd_id) = cmd_id {
-                let evt = match result {
-                    Ok(()) => WorkerEvent::CommandResult {
-                        worker_gen,
-                        cmd_id,
-                        ok: true,
-                        error_code: String::new(),
-                        error_message: String::new(),
-                    },
-                    Err(err) => {
-                        log::warn!("audio-worker command {cmd_id} failed: {err:#}");
-                        WorkerEvent::CommandResult {
-                            worker_gen,
-                            cmd_id,
-                            ok: false,
-                            error_code: "receiver_error".into(),
-                            error_message: err.to_string(),
-                        }
-                    }
-                };
-                let _ = cmd_out.send(evt).await;
-            }
-        }
-        let _ = shutdown_tx.send(true);
-    });
-
-    tokio::select! {
-        _ = spirc_handle => {
-            let _ = out_tx.send(WorkerEvent::SessionDisconnected {
-                worker_gen,
-                reason: "Spotify audio session ended".into(),
-            }).await;
-        }
-        _ = shutdown_rx.changed() => {}
-    }
-
-    cmd_task.abort();
-    event_task.abort();
-    let _ = spirc.shutdown();
-    session.shutdown();
-    drop(out_tx);
-    let _ = writer.await;
-    Ok(())
-}
-
-fn command_id(cmd: &WorkerCommand) -> Option<u64> {
-    match cmd {
-        WorkerCommand::Activate { cmd_id }
-        | WorkerCommand::Play { cmd_id }
-        | WorkerCommand::Pause { cmd_id }
-        | WorkerCommand::Toggle { cmd_id }
-        | WorkerCommand::Stop { cmd_id }
-        | WorkerCommand::Next { cmd_id }
-        | WorkerCommand::Previous { cmd_id }
-        | WorkerCommand::Seek { cmd_id, .. }
-        | WorkerCommand::SetVolume { cmd_id, .. }
-        | WorkerCommand::SetShuffle { cmd_id, .. }
-        | WorkerCommand::SetRepeat { cmd_id, .. }
-        | WorkerCommand::Load { cmd_id, .. }
-        | WorkerCommand::AddToQueue { cmd_id, .. } => Some(*cmd_id),
-        WorkerCommand::Start { .. } | WorkerCommand::Shutdown => None,
+    if let Some(old) = active.take() {
+        old.event_task.abort();
+        old.controller.shutdown_and_wait().await;
     }
 }
 
-fn execute_worker_command(spirc: &Spirc, cmd: WorkerCommand) -> Result<()> {
-    match cmd {
-        WorkerCommand::Activate { .. } => spirc.activate()?,
-        WorkerCommand::Play { .. } => {
-            spirc.activate()?;
-            spirc.play()?;
-        }
-        WorkerCommand::Pause { .. } => spirc.pause()?,
-        WorkerCommand::Toggle { .. } => {
-            spirc.activate()?;
-            spirc.play_pause()?;
-        }
-        WorkerCommand::Stop { .. } => spirc.disconnect(false)?,
-        WorkerCommand::Next { .. } => {
-            spirc.activate()?;
-            spirc.next()?;
-        }
-        WorkerCommand::Previous { .. } => {
-            spirc.activate()?;
-            spirc.prev()?;
-        }
-        WorkerCommand::Seek { position_ms, .. } => {
-            spirc.activate()?;
-            spirc.set_position_ms(position_ms)?;
-        }
-        WorkerCommand::SetVolume { volume, .. } => {
-            spirc.activate()?;
-            spirc.set_volume(volume)?;
-        }
-        WorkerCommand::SetShuffle { enabled, .. } => {
-            spirc.activate()?;
-            spirc.shuffle(enabled)?;
-        }
-        WorkerCommand::SetRepeat { mode, .. } => {
-            spirc.activate()?;
-            match mode {
-                RepeatMode::Off => {
-                    spirc.repeat_track(false)?;
-                    spirc.repeat(false)?;
-                }
-                RepeatMode::Context => {
-                    spirc.repeat_track(false)?;
-                    spirc.repeat(true)?;
-                }
-                RepeatMode::Track => {
-                    spirc.repeat(false)?;
-                    spirc.repeat_track(true)?;
-                }
-            }
-        }
-        WorkerCommand::Load {
-            context_uri,
-            uris,
-            offset_uri,
-            offset_index,
-            position_ms,
-            play,
-            ..
-        } => {
-            let playing_track = offset_uri
-                .map(PlayingTrack::Uri)
-                .or_else(|| offset_index.map(PlayingTrack::Index));
-            let options = LoadRequestOptions {
-                start_playing: play,
-                seek_to: position_ms,
-                playing_track,
-                ..LoadRequestOptions::default()
-            };
-            let request = if let Some(ctx) = context_uri {
-                LoadRequest::from_context_uri(ctx, options)
-            } else if !uris.is_empty() {
-                LoadRequest::from_tracks(uris, options)
-            } else {
-                bail!("load requires context_uri or uris");
-            };
-            spirc.activate()?;
-            spirc.load(request)?;
-        }
-        WorkerCommand::AddToQueue { uri, .. } => {
-            let uri = SpotifyUri::from_uri(&uri).context("invalid Spotify URI")?;
-            spirc.activate()?;
-            spirc.add_to_queue(uri)?;
-        }
-        WorkerCommand::Start { .. } | WorkerCommand::Shutdown => {}
-    }
-    Ok(())
-}
-
-async fn forward_player_events(
+async fn forward_native_events(
     worker_gen: u64,
-    mut events: mpsc::UnboundedReceiver<PlayerEvent>,
-    out: mpsc::Sender<WorkerEvent>,
+    mut rx: mpsc::UnboundedReceiver<NativePlayerEvent>,
+    out: broadcast::Sender<WorkerEvent>,
+    exited_tx: mpsc::UnboundedSender<(u64, Option<String>)>,
     initial_volume: u16,
 ) {
-    let mut play_request_id: Option<u64> = None;
+    let mut exit_reason: Option<String> = None;
     let mut status = PlaybackStatus::Idle;
     let mut item: Option<MediaItem> = None;
     let mut occurrence_seq: u64 = 0;
@@ -898,24 +388,55 @@ async fn forward_player_events(
     let mut shuffle = false;
     let mut repeat = RepeatMode::Off;
 
-    while let Some(event) = events.recv().await {
-        if let PlayerEvent::PlayRequestIdChanged {
-            play_request_id: next,
-        } = &event
-        {
-            play_request_id = Some(*next);
-            continue;
-        }
-        if play_request_id
-            .zip(event.get_play_request_id())
-            .is_some_and(|(cur, ev)| cur != ev)
-        {
-            continue;
-        }
-
+    while let Some(evt) = rx.recv().await {
         let mut emit_playback = false;
-        match event {
-            PlayerEvent::Stopped { .. } => {
+        match evt {
+            NativePlayerEvent::Loading {
+                meta,
+                position_ms: p,
+            } => {
+                let next_item = media_item_from_native(&meta);
+                if item.as_ref().map(|i| i.uri.as_str()) != Some(next_item.uri.as_str()) {
+                    occurrence_seq = occurrence_seq.wrapping_add(1);
+                    occurrence_id = format!("local:{occurrence_seq}:{}", next_item.uri);
+                }
+                duration_ms = next_item.duration_ms;
+                item = Some(next_item);
+                status = PlaybackStatus::Loading;
+                position_ms = p;
+                emit_playback = true;
+            }
+            NativePlayerEvent::Playing {
+                meta,
+                position_ms: p,
+            } => {
+                let next_item = media_item_from_native(&meta);
+                if item.as_ref().map(|i| i.uri.as_str()) != Some(next_item.uri.as_str()) {
+                    occurrence_seq = occurrence_seq.wrapping_add(1);
+                    occurrence_id = format!("local:{occurrence_seq}:{}", next_item.uri);
+                }
+                duration_ms = next_item.duration_ms;
+                item = Some(next_item);
+                status = PlaybackStatus::Playing;
+                position_ms = p;
+                emit_playback = true;
+            }
+            NativePlayerEvent::Paused {
+                meta,
+                position_ms: p,
+            } => {
+                let next_item = media_item_from_native(&meta);
+                duration_ms = next_item.duration_ms;
+                item = Some(next_item);
+                status = PlaybackStatus::Paused;
+                position_ms = p;
+                emit_playback = true;
+            }
+            NativePlayerEvent::PositionChanged { position_ms: p } => {
+                position_ms = p;
+                emit_playback = true;
+            }
+            NativePlayerEvent::Stopped => {
                 status = PlaybackStatus::Idle;
                 position_ms = 0;
                 item = None;
@@ -923,84 +444,46 @@ async fn forward_player_events(
                 duration_ms = 0;
                 emit_playback = true;
             }
-            PlayerEvent::Loading {
-                position_ms: pos, ..
-            } => {
-                if status == PlaybackStatus::Idle {
-                    status = PlaybackStatus::Loading;
-                }
-                position_ms = pos;
+            NativePlayerEvent::EndOfTrack { .. } => {
+                let _ = out.send(WorkerEvent::EndOfTrack {
+                    worker_gen,
+                    occurrence_id: occurrence_id.clone(),
+                });
+            }
+            NativePlayerEvent::VolumeChanged { volume: v } => {
+                volume = v;
                 emit_playback = true;
             }
-            PlayerEvent::Playing {
-                position_ms: pos, ..
-            } => {
-                status = PlaybackStatus::Playing;
-                position_ms = pos;
+            NativePlayerEvent::ShuffleChanged { shuffle: s } => {
+                shuffle = s;
                 emit_playback = true;
             }
-            PlayerEvent::Paused {
-                position_ms: pos, ..
-            } => {
-                status = PlaybackStatus::Paused;
-                position_ms = pos;
-                emit_playback = true;
-            }
-            PlayerEvent::PositionChanged {
-                position_ms: pos, ..
-            }
-            | PlayerEvent::PositionCorrection {
-                position_ms: pos, ..
-            }
-            | PlayerEvent::Seeked {
-                position_ms: pos, ..
-            } => {
-                position_ms = pos;
-                emit_playback = true;
-            }
-            PlayerEvent::VolumeChanged { volume: next } => {
-                volume = next;
-                emit_playback = true;
-            }
-            PlayerEvent::ShuffleChanged { shuffle: next } => {
-                shuffle = next;
-                emit_playback = true;
-            }
-            PlayerEvent::RepeatChanged { context, track } => {
-                repeat = if track {
-                    RepeatMode::Track
-                } else if context {
-                    RepeatMode::Context
-                } else {
-                    RepeatMode::Off
+            NativePlayerEvent::RepeatChanged { repeat: r } => {
+                repeat = match r {
+                    NativeRepeat::Off => RepeatMode::Off,
+                    NativeRepeat::Context => RepeatMode::Context,
+                    NativeRepeat::Track => RepeatMode::Track,
                 };
                 emit_playback = true;
             }
-            PlayerEvent::TrackChanged { audio_item } => {
-                occurrence_seq = occurrence_seq.wrapping_add(1);
-                occurrence_id = format!("local:{occurrence_seq}:{}", audio_item.uri);
-                duration_ms = audio_item.duration_ms;
-                item = Some(media_item_from_audio_item(&audio_item));
+            NativePlayerEvent::AudioKeyUnavailable { message } => {
+                status = PlaybackStatus::Error;
+                let _ = out.send(WorkerEvent::AudioKeyUnavailable {
+                    worker_gen,
+                    message,
+                });
                 emit_playback = true;
             }
-            PlayerEvent::EndOfTrack { .. } => {
-                let _ = out
-                    .send(WorkerEvent::EndOfTrack {
-                        worker_gen,
-                        occurrence_id: occurrence_id.clone(),
-                    })
-                    .await;
-            }
-            PlayerEvent::AudioKeyUnavailable { .. } => {
+            NativePlayerEvent::Error { message } => {
+                log::warn!("Native audio engine error: {message}");
                 status = PlaybackStatus::Error;
-                let _ = out
-                    .send(WorkerEvent::AudioKeyUnavailable {
-                        worker_gen,
-                        message: AUDIO_KEY_UNAVAILABLE_MESSAGE.to_string(),
-                    })
-                    .await;
+                emit_playback = true;
             }
-            _ => {}
+            NativePlayerEvent::Disconnected { reason } => {
+                exit_reason = Some(reason.clone());
+                let _ = out.send(WorkerEvent::SessionDisconnected { worker_gen, reason });
+                break;
+            }
         }
 
         if emit_playback {
@@ -1012,93 +495,56 @@ async fn forward_player_events(
                         | PlaybackStatus::Loading
                         | PlaybackStatus::Buffering
                 );
-            let _ = out
-                .send(WorkerEvent::Playback {
-                    worker_gen,
-                    status,
-                    item: item.clone().map(Box::new),
-                    occurrence_id: occurrence_id.clone(),
-                    position_ms,
-                    duration_ms,
-                    observed_at_ms: chrono::Utc::now().timestamp_millis(),
-                    volume,
-                    shuffle,
-                    repeat,
-                    has_loaded_media,
-                })
-                .await;
+            let _ = out.send(WorkerEvent::Playback {
+                worker_gen,
+                status,
+                item: item.clone().map(Box::new),
+                occurrence_id: occurrence_id.clone(),
+                position_ms,
+                duration_ms,
+                observed_at_ms: chrono::Utc::now().timestamp_millis(),
+                volume,
+                shuffle,
+                repeat,
+                has_loaded_media,
+            });
         }
     }
+    let _ = exited_tx.send((worker_gen, exit_reason));
 }
 
-fn media_item_from_audio_item(audio: &AudioItem) -> MediaItem {
-    let artwork_url = audio
-        .covers
-        .first()
-        .and_then(|c| validate_artwork_url(&c.url))
-        .unwrap_or_default();
-    let id = audio.track_id.to_id();
-    match &audio.unique_fields {
-        UniqueFields::Track { artists, album, .. } => {
-            let artist_refs: Vec<ArtistRef> = artists
-                .iter()
-                .map(|a| ArtistRef {
-                    id: a.id.to_id(),
-                    uri: a.id.to_uri(),
-                    name: a.name.clone(),
-                })
-                .collect();
-            let subtitle = artist_refs
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            MediaItem {
-                kind: MediaKind::Track,
-                id,
-                uri: audio.uri.clone(),
-                name: audio.name.clone(),
-                subtitle,
-                artists: artist_refs,
-                album: Some(AlbumRef {
-                    id: String::new(),
-                    uri: String::new(),
-                    name: album.clone(),
-                }),
-                duration_ms: audio.duration_ms,
-                artwork_url,
-                playable: true,
-                explicit: audio.is_explicit,
-                ..Default::default()
-            }
-        }
-        UniqueFields::Episode { show_name, .. } => MediaItem {
-            kind: MediaKind::Episode,
-            id,
-            uri: audio.uri.clone(),
-            name: audio.name.clone(),
-            subtitle: show_name.clone(),
-            duration_ms: audio.duration_ms,
-            artwork_url,
-            playable: true,
-            explicit: audio.is_explicit,
-            ..Default::default()
+fn media_item_from_native(meta: &LoadedMediaMeta) -> MediaItem {
+    let artwork_url = validate_artwork_url(&meta.artwork_url).unwrap_or_default();
+    let artists: Vec<ArtistRef> = meta
+        .artists
+        .iter()
+        .map(|(id, uri, name)| ArtistRef {
+            id: id.clone(),
+            uri: uri.clone(),
+            name: name.clone(),
+        })
+        .collect();
+    let album = meta.album.as_ref().map(|(id, uri, name)| AlbumRef {
+        id: id.clone(),
+        uri: uri.clone(),
+        name: name.clone(),
+    });
+    MediaItem {
+        kind: if meta.is_episode {
+            MediaKind::Episode
+        } else {
+            MediaKind::Track
         },
-        UniqueFields::Local { artists, album, .. } => MediaItem {
-            kind: MediaKind::Track,
-            id,
-            uri: audio.uri.clone(),
-            name: audio.name.clone(),
-            subtitle: artists.clone().unwrap_or_default(),
-            album: album.clone().map(|name| AlbumRef {
-                id: String::new(),
-                uri: String::new(),
-                name,
-            }),
-            duration_ms: audio.duration_ms,
-            artwork_url,
-            playable: true,
-            ..Default::default()
-        },
+        id: meta.id.clone(),
+        uri: meta.uri.clone(),
+        name: meta.name.clone(),
+        subtitle: meta.subtitle.clone(),
+        artists,
+        album,
+        duration_ms: meta.duration_ms,
+        artwork_url,
+        playable: true,
+        explicit: meta.explicit,
+        ..Default::default()
     }
 }

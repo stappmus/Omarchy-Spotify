@@ -2,8 +2,8 @@
 
 use crate::response_bytes;
 use anyhow::{Context, Result, bail};
-use librespot_core::authentication::Credentials;
 use serde::Deserialize;
+use spotify_native::Credentials;
 use std::time::{Duration, Instant};
 
 const PLAYER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
