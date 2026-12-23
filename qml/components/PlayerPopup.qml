@@ -196,6 +196,7 @@ QQ.Popup {
             clip: true
             model: popup.rows
             QQ.ScrollBar.vertical: QQ.ScrollBar {}
+            FastScrollHandler { parent: actions; flickable: actions }
             Keys.onReturnPressed: if (currentItem && currentItem.enabled) currentItem.clicked()
             Keys.onEnterPressed: if (currentItem && currentItem.enabled) currentItem.clicked()
             delegate: ControlButton {

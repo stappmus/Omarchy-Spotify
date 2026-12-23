@@ -13,6 +13,7 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     contentHeight: form.implicitHeight + 12
     QQ.ScrollBar.vertical: QQ.ScrollBar {}
+    FastScrollHandler { parent: panel; flickable: panel }
     function reveal(item) {
         if (item.activeFocus) C.Util.clampContentY(panel, item.mapToItem(form, 0, 0).y - height / 2)
     }

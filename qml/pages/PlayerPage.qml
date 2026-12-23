@@ -183,15 +183,14 @@ FocusScope {
                             clip: true
                             focusPolicy: Qt.TabFocus
                             model: app.svc.playlists
-                            snapMode: ListView.SnapToItem
                             QQ.ScrollBar.vertical: QQ.ScrollBar {}
+                            FastScrollHandler { parent: playlists; flickable: playlists }
                             Keys.onReturnPressed: if (currentItem) browser.go("playlist", model[currentIndex])
                             delegate: ControlButton {
                                 required property var modelData
                                 required property int index
                                 readonly property var list: ListView.view
                                 width: list.width - 7
-                                visible: list.moving || (y >= list.contentY - 0.5 && y + height <= list.contentY + list.height + 0.5)
                                 alignStart: true
                                 focusPolicy: Qt.NoFocus
                                 label: modelData.name

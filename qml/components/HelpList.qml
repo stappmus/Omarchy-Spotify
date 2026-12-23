@@ -9,6 +9,7 @@ ListView {
     clip: true
     model: registry.entries
     ScrollBar.vertical: ScrollBar {}
+    FastScrollHandler { parent: root; flickable: root }
     delegate: Rectangle {
         id: row
         required property var modelData

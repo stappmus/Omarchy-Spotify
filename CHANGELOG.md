@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 (2026-12-23)
+
+- Replace all `librespot` and `protobuf` v3 dependencies with a self-contained
+  native Spotify Rust crate (`spotify-native`), cutting 100 crates from
+  `Cargo.lock` and shrinking the release binary by ~37%.
+- Unify browsing, Connect observation, and local playback onto a single
+  `NativeSession` (one AP connection, one Dealer WebSocket, zero subprocesses),
+  with in-process Premium verification, split reader/writer Shannon framing,
+  and AP/Dealer liveness timeouts with automatic reconnect.
+- Upgrade local audio playback with sparse `RangeMap` progressive CDN
+  streaming and parallel on-demand Range fetching for fast start/seeking,
+  1 GiB `0700`/`0600` encrypted disk cache, 80 ms PipeWire/PulseAudio buffer
+  with clickless fade-out drains on pause/stop/seek, latency-compensated
+  progress, per-sample volume ramping, and debounced Connect `PutState`
+  publishing.
+- Restore v1's 4× wheel scroll speed (`FastScrollHandler.qml`) across browse,
+  player, mini-player, settings, and shortcut help lists while preserving
+  native trackpad pixel scrolling.
+
 ## 2.0.2 (2026-12-22)
 
 - Stop systemd user units individually in `packaging/scripts/runtime.sh` and

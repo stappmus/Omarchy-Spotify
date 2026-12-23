@@ -111,11 +111,18 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             model: view.browser.rows
             QQ.ScrollBar.vertical: QQ.ScrollBar {}
+            FastScrollHandler {
+                parent: list
+                flickable: list
+                onScrolled: {
+                    view.browser.scroll = Math.max(0, list.contentY - list.originY)
+                    libraryLookup.restart()
+                }
+            }
             onMovementEnded: {
                 view.browser.scroll = Math.max(0, contentY - originY)
                 libraryLookup.restart()
             }
-            snapMode: ListView.SnapToItem
             keyNavigationEnabled: false
             Keys.onPressed: event => {
                 if (event.modifiers) return
@@ -137,9 +144,6 @@ FocusScope {
                 width: line.owner.width - 12
                 height: modelData.heading ? C.Style.space(36) : media.implicitHeight
                 clip: true
-                // At rest leave a clean gutter instead of a sliver of the
-                // following row. Keep continuous feedback during a flick.
-                visible: line.owner.moving || (y >= line.owner.contentY - 0.5 && y + height <= line.owner.contentY + line.owner.height + 0.5)
                 Label {
                     anchors.fill: parent
                     visible: !!line.modelData.heading
