@@ -641,59 +641,88 @@ impl ApConnection {
             let _ = close_tx_w.send(true);
         });
 
-        // Dedicated AP reader task: owns `dec` + read half, enforces 130s
-        // server-Ping liveness timeout so sleep/suspend or silent NAT drops
-        // close the AP promptly.
+        // Dedicated AP reader task: owns `dec` + read half and runs Spotify's
+        // exact keepalive cadence (Server Ping -> wait 60s -> Client Pong ->
+        // Server PongAck -> wait 60s -> Server Ping) matching official clients
+        // and librespot so both ends see traffic every 60s without silent-socket
+        // resets, while still detecting genuine drops / sleep within 20-80s.
         tokio::spawn(async move {
-            const AP_IDLE_TIMEOUT: Duration = Duration::from_secs(130);
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            enum KeepAliveState {
+                ExpectingPing,
+                PendingPong,
+                ExpectingPongAck,
+            }
+
+            const INITIAL_PING_TIMEOUT: Duration = Duration::from_secs(20);
+            const PING_TIMEOUT: Duration = Duration::from_secs(80);
+            const PONG_DELAY: Duration = Duration::from_secs(60);
+            const PONG_ACK_TIMEOUT: Duration = Duration::from_secs(20);
+
+            let mut ka_state = KeepAliveState::ExpectingPing;
+            let ka_sleep = tokio::time::sleep(INITIAL_PING_TIMEOUT);
+            tokio::pin!(ka_sleep);
+
             loop {
-                let incoming = tokio::select! {
+                tokio::select! {
                     res = shutdown_rx.changed() => {
                         if res.is_err() || *shutdown_rx.borrow() {
                             break;
                         }
-                        continue;
                     }
                     res = close_rx_reader.changed() => {
                         if res.is_err() || *close_rx_reader.borrow() {
                             break;
                         }
-                        continue;
                     }
-                    pkt = tokio::time::timeout(AP_IDLE_TIMEOUT, reader.recv_packet()) => pkt,
-                };
-                match incoming {
-                    Ok(Ok((PACKET_PING, _))) => {
-                        let _ = bg_tx.send((PACKET_PONG, vec![0, 0, 0, 0]));
-                    }
-                    Ok(Ok((PACKET_PONG_ACK, _))) => {}
-                    Ok(Ok((PACKET_COUNTRY_CODE, data))) => {
-                        if let Ok(cc) = std::str::from_utf8(&data) {
-                            *bg_country.lock().unwrap_or_else(|e| e.into_inner()) =
-                                cc.trim().to_string();
+                    () = &mut ka_sleep => {
+                        match ka_state {
+                            KeepAliveState::PendingPong => {
+                                let _ = bg_tx.send((PACKET_PONG, vec![0, 0, 0, 0]));
+                                ka_state = KeepAliveState::ExpectingPongAck;
+                                ka_sleep.as_mut().reset(tokio::time::Instant::now() + PONG_ACK_TIMEOUT);
+                            }
+                            KeepAliveState::ExpectingPing | KeepAliveState::ExpectingPongAck => {
+                                log::warn!("Spotify AP keepalive timed out ({ka_state:?})");
+                                break;
+                            }
                         }
                     }
-                    Ok(Ok((PACKET_PRODUCT_INFO, data))) => {
-                        if let Ok(xml) = std::str::from_utf8(&data) {
-                            let parsed = parse_product_info_xml(xml);
-                            *bg_attrs.lock().unwrap_or_else(|e| e.into_inner()) = parsed;
-                            let _ = info_tx.send(true);
+                    pkt = reader.recv_packet() => {
+                        match pkt {
+                            Ok((PACKET_PING, _)) => {
+                                ka_state = KeepAliveState::PendingPong;
+                                ka_sleep.as_mut().reset(tokio::time::Instant::now() + PONG_DELAY);
+                            }
+                            Ok((PACKET_PONG_ACK, _)) => {
+                                ka_state = KeepAliveState::ExpectingPing;
+                                ka_sleep.as_mut().reset(tokio::time::Instant::now() + PING_TIMEOUT);
+                            }
+                            Ok((PACKET_COUNTRY_CODE, data)) => {
+                                if let Ok(cc) = std::str::from_utf8(&data) {
+                                    *bg_country.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        cc.trim().to_string();
+                                }
+                            }
+                            Ok((PACKET_PRODUCT_INFO, data)) => {
+                                if let Ok(xml) = std::str::from_utf8(&data) {
+                                    let parsed = parse_product_info_xml(xml);
+                                    *bg_attrs.lock().unwrap_or_else(|e| e.into_inner()) = parsed;
+                                    let _ = info_tx.send(true);
+                                }
+                            }
+                            Ok((PACKET_AES_KEY, data)) => {
+                                dispatch_audio_key(&bg_keys, PACKET_AES_KEY, &data);
+                            }
+                            Ok((PACKET_AES_KEY_ERROR, data)) => {
+                                dispatch_audio_key(&bg_keys, PACKET_AES_KEY_ERROR, &data);
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                log::info!("Spotify AP recv closed: {err}");
+                                break;
+                            }
                         }
-                    }
-                    Ok(Ok((PACKET_AES_KEY, data))) => {
-                        dispatch_audio_key(&bg_keys, PACKET_AES_KEY, &data);
-                    }
-                    Ok(Ok((PACKET_AES_KEY_ERROR, data))) => {
-                        dispatch_audio_key(&bg_keys, PACKET_AES_KEY_ERROR, &data);
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(err)) => {
-                        log::info!("Spotify AP recv closed: {err}");
-                        break;
-                    }
-                    Err(_) => {
-                        log::warn!("Spotify AP connection timed out waiting for server ping");
-                        break;
                     }
                 }
             }

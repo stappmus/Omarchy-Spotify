@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "quickshell.spotify",
   "name": "Omarchy Spotify",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "author": "QuickshellSpotify",
   "license": "MIT",
   "description": "Browse Spotify, manage playlists and control playback on this computer or a Connect device.",

@@ -366,6 +366,13 @@ impl AppController {
                     st.auth.status = AuthStatus::Connected;
                     st.auth.error_code.clear();
                     st.auth.error_message.clear();
+                    st.coordinator.clear_transient_disconnect_error();
+                    self.bus.emit(
+                        "receiver.changed",
+                        serde_json::to_value(&st.coordinator.receiver).unwrap(),
+                    );
+                    self.publish_devices(&st);
+                    self.publish_playback(&st);
                     old
                 };
                 if let Some(old) = old_session {
@@ -920,12 +927,34 @@ impl AppController {
                         }
                     }
                     // If SessionDisconnected already transitioned the receiver
-                    // into automatic recovery, don't clobber Recovering with a
-                    // transient worker_disconnected error banner.
+                    // into Recovering or Stopped (e.g. while a remote device is
+                    // playing), or a remote device is active, don't clobber it
+                    // with a transient worker_disconnected error banner.
+                    let remote_active = st
+                        .coordinator
+                        .devices()
+                        .iter()
+                        .any(|d| d.is_active && !d.is_local);
                     if lifecycle == ReceiverLifecycle::Error
                         && error_code == "worker_disconnected"
-                        && st.coordinator.receiver.lifecycle == ReceiverLifecycle::Recovering
+                        && (matches!(
+                            st.coordinator.receiver.lifecycle,
+                            ReceiverLifecycle::Recovering | ReceiverLifecycle::Stopped
+                        ) || remote_active)
                     {
+                        if remote_active
+                            && st.coordinator.receiver.lifecycle != ReceiverLifecycle::Stopped
+                        {
+                            st.coordinator.apply_receiver_lifecycle(
+                                ReceiverLifecycle::Stopped,
+                                String::new(),
+                                String::new(),
+                            );
+                            self.bus.emit(
+                                "receiver.changed",
+                                serde_json::to_value(&st.coordinator.receiver).unwrap(),
+                            );
+                        }
                         self.publish_devices(&st);
                         self.publish_playback(&st);
                         continue;
@@ -1060,6 +1089,20 @@ impl AppController {
                             || remote_active
                             || st.auth.status != AuthStatus::Connected
                         {
+                            // Local receiver is idle while a remote device is active or
+                            // local playback was stopped; retire quietly to Stopped so a
+                            // trailing Lifecycle::Error never stamps a stale banner.
+                            st.coordinator.apply_receiver_lifecycle(
+                                ReceiverLifecycle::Stopped,
+                                String::new(),
+                                String::new(),
+                            );
+                            self.bus.emit(
+                                "receiver.changed",
+                                serde_json::to_value(&st.coordinator.receiver).unwrap(),
+                            );
+                            self.publish_devices(&st);
+                            self.publish_playback(&st);
                             None
                         } else if st.reconnect_budget.try_consume(now_ms) {
                             st.coordinator.apply_receiver_lifecycle(

@@ -461,6 +461,27 @@ impl PlaybackCoordinator {
         }
     }
 
+    pub fn clear_transient_disconnect_error(&mut self) {
+        if matches!(
+            self.last_error_code.as_str(),
+            "worker_disconnected" | "receiver_error"
+        ) {
+            self.last_error_code.clear();
+            self.last_error_message.clear();
+        }
+        if self.receiver.lifecycle == ReceiverLifecycle::Error
+            && matches!(
+                self.receiver.error_code.as_str(),
+                "worker_disconnected" | "receiver_error"
+            )
+        {
+            self.receiver.lifecycle = ReceiverLifecycle::Stopped;
+            self.receiver.error_code.clear();
+            self.receiver.error_message.clear();
+            self.receiver.has_loaded_media = false;
+        }
+    }
+
     pub fn mark_explicit_local_stop(&mut self) {
         self.receiver.explicitly_stopped = true;
         self.receiver.lifecycle = ReceiverLifecycle::Stopped;
@@ -845,8 +866,22 @@ impl PlaybackCoordinator {
                 shuffle: cluster.is_some_and(|c| c.shuffle),
                 repeat: cluster.map(|c| c.repeat).unwrap_or(RepeatMode::Off),
                 capabilities: dev.capabilities,
-                error_code: self.last_error_code.clone(),
-                error_message: self.last_error_message.clone(),
+                error_code: if matches!(
+                    self.last_error_code.as_str(),
+                    "worker_disconnected" | "receiver_error" | "audio_key_unavailable"
+                ) {
+                    String::new()
+                } else {
+                    self.last_error_code.clone()
+                },
+                error_message: if matches!(
+                    self.last_error_code.as_str(),
+                    "worker_disconnected" | "receiver_error" | "audio_key_unavailable"
+                ) {
+                    String::new()
+                } else {
+                    self.last_error_message.clone()
+                },
                 resume_preview: self.resume_preview.clone(),
             };
         }
@@ -1137,5 +1172,40 @@ mod tests {
                 .map(|r| (r.uri.as_str(), r.position_ms)),
             Some(("spotify:track:2LD2gT7gwAurzdQDQtILds", 42_500))
         );
+    }
+
+    #[test]
+    fn remote_playback_hides_local_worker_disconnect_and_clear_transient_resets_receiver() {
+        let mut coord = PlaybackCoordinator::new("local-1".into(), "Omarchy".into(), 320);
+        coord.apply_connect_cluster(ConnectClusterObservation {
+            active_device_id: "tv-1".into(),
+            devices: vec![ConnectDeviceObservation {
+                id: "tv-1".into(),
+                name: "Stue".into(),
+                device_type: "TV".into(),
+                is_active: true,
+                supports_volume: true,
+                is_restricted: false,
+                volume_percent: Some(80),
+            }],
+            playing: true,
+            ..Default::default()
+        });
+        coord.apply_receiver_lifecycle(
+            ReceiverLifecycle::Error,
+            "worker_disconnected".into(),
+            "Spotify AP connection closed".into(),
+        );
+        // Remote playback snapshot must not leak local worker disconnect errors.
+        let remote_snap = coord.snapshot();
+        assert!(!remote_snap.active_is_local);
+        assert!(remote_snap.error_code.is_empty());
+        assert!(remote_snap.error_message.is_empty());
+
+        // Clearing transient disconnect errors resets the idle receiver cleanly.
+        coord.clear_transient_disconnect_error();
+        assert_eq!(coord.receiver.lifecycle, ReceiverLifecycle::Stopped);
+        assert!(coord.receiver.error_code.is_empty());
+        assert!(coord.receiver.error_message.is_empty());
     }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.1.4 (2026-12-23)
+
+- Match Spotify's exact AP keepalive cadence (`Ping` -> wait 60s -> `Pong` ->
+  `PongAck` -> wait 60s -> `Ping`) instead of replying immediately at `0s`,
+  preventing 2-minute idle-socket resets (`Connection reset by peer`) by
+  Spotify edge servers / NAT gateways.
+- Quietly retire the idle local receiver to `Stopped` (with no error banner)
+  when an AP disconnect occurs while a remote device is active, prevent local
+  receiver errors from leaking onto remote playback snapshots, and clear
+  transient `worker_disconnected` state immediately when transparent AP
+  reconnect succeeds.
+
 ## 2.1.3 (2026-12-23)
 
 - Unify `ConnectObserver` onto a single shared `SpotifySession::observer()` so
