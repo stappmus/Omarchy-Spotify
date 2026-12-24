@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.5 (2026-12-24)
+
+- Replace `avahi-browse --terminate` in `spotify-connect-device.py` with a
+  bounded 2.5 s live mDNS browse window so sleeping LAN Spotify Connect
+  speakers (such as JBL soundbars) are reliably discovered even on a cold
+  Avahi cache.
+- Trigger a silent, deduplicated LAN speaker discovery automatically when
+  opening or refreshing the Devices popup.
+- Decode `DeviceInfo.selected_alias_id` and `DeviceInfo.device_aliases`
+  (`map<uint32, DeviceAlias>`) in the native Connect protobuf layer and fall
+  back to LAN friendly names when a receiver reports its raw device ID as
+  `DeviceInfo.name`.
+
 ## 2.1.4 (2026-12-23)
 
 - Match Spotify's exact AP keepalive cadence (`Ping` -> wait 60s -> `Pong` ->
