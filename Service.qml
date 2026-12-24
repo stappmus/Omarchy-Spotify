@@ -45,6 +45,7 @@ Item {
     property string errorCode: ""
     property string report: ""
     property bool devicePicker: false
+    property bool discoveringLan: false
     property bool loginBusy: false
     property bool editingPlaylist: false
     signal collectionChanged(string playlistId)
@@ -185,6 +186,7 @@ Item {
             devices = []
             queue = sleep = playback = receiver = ({})
             report = ""
+            discoveringLan = false
             tell("")
             accountReset()
         }
@@ -415,6 +417,26 @@ Item {
     function transfer(device) {
         tell("")
         rpc("devices.transfer", {device_id: device.id})
+    }
+
+    function discoverLan(silent) {
+        if (discoveringLan || !signedIn || !system.capabilities || !system.capabilities.lan_discovery) return
+        discoveringLan = true
+        if (silent) {
+            let sentAt = client.revision
+            let id = client.request("devices.discover_lan", {}, function(result, error) {
+                root.discoveringLan = false
+                if (!error && result && sentAt === root.client.revision)
+                    root.applyResult("devices.discover_lan", result)
+            })
+            if (!id) discoveringLan = false
+            return
+        }
+        let id = rpc("devices.discover_lan", {}, function(data) {
+            root.discoveringLan = false
+            if (data && data.partial) root.tell(root.t("partial"))
+        })
+        if (!id) discoveringLan = false
     }
 
     function diagnostics() {

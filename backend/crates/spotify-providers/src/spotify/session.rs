@@ -324,7 +324,7 @@ impl SpotifySession {
             })
             .map(|(id, info)| ConnectDeviceObservation {
                 id: id.clone(),
-                name: info.name.clone(),
+                name: device_display_name(id, info),
                 device_type: map_device_type(info.device_type).to_string(),
                 is_active: *id == cluster.active_device_id,
                 supports_volume: info
@@ -483,6 +483,43 @@ async fn fetch_metadata<T: ProstMessage + Default + Send + Sync + 'static>(
     Ok(uris.iter().map(|u| found.get(u).cloned()).collect())
 }
 
+fn device_display_name(id: &str, info: &connect::DeviceInfo) -> String {
+    if info.selected_alias_id != 0
+        && let Some(alias) = info
+            .device_aliases
+            .get(&info.selected_alias_id)
+            .or_else(|| {
+                info.device_aliases
+                    .values()
+                    .find(|a| a.id == info.selected_alias_id)
+            })
+            .filter(|a| !a.display_name.trim().is_empty())
+    {
+        return alias.display_name.trim().to_string();
+    }
+
+    let raw_name = info.name.trim();
+    if !raw_name.is_empty() && raw_name != id {
+        return raw_name.to_string();
+    }
+
+    let mut aliases: Vec<&connect::DeviceAlias> = info
+        .device_aliases
+        .values()
+        .filter(|a| !a.display_name.trim().is_empty())
+        .collect();
+    aliases.sort_by_key(|a| (a.is_group, a.id));
+    if let Some(alias) = aliases.first() {
+        return alias.display_name.trim().to_string();
+    }
+
+    if !raw_name.is_empty() {
+        raw_name.to_string()
+    } else {
+        id.to_string()
+    }
+}
+
 fn map_device_type(device_type: i32) -> &'static str {
     match device_type {
         connect::DEVICE_COMPUTER | connect::DEVICE_CHROMEBOOK => "Computer",
@@ -499,5 +536,39 @@ fn map_device_type(device_type: i32) -> &'static str {
         connect::DEVICE_AUTOMOBILE | connect::DEVICE_CAR_THING => "Automobile",
         connect::DEVICE_SMARTWATCH => "Smartwatch",
         _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_display_name_prefers_selected_or_fallback_alias_over_raw_device_id() {
+        let id = "7a22488d45cc7259f48adee484b6446954e386aa";
+        let mut aliases = HashMap::new();
+        aliases.insert(
+            1,
+            connect::DeviceAlias {
+                id: 1,
+                display_name: "Lyd på fuggeln".into(),
+                is_group: false,
+            },
+        );
+        let mut info = connect::DeviceInfo {
+            name: id.into(),
+            selected_alias_id: 1,
+            device_aliases: aliases,
+            ..Default::default()
+        };
+        assert_eq!(device_display_name(id, &info), "Lyd på fuggeln");
+
+        // Also works if selected_alias_id is 0 and name is the raw device id.
+        info.selected_alias_id = 0;
+        assert_eq!(device_display_name(id, &info), "Lyd på fuggeln");
+
+        // Regular device name is preserved when no selected alias overrides it.
+        info.name = "Stue".into();
+        assert_eq!(device_display_name(id, &info), "Stue");
     }
 }

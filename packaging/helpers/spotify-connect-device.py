@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import selectors
 import stat
 import subprocess
 import sys
@@ -282,47 +283,101 @@ def receiver_name(info: dict[str, Any], service_name: str) -> str:
     return "Spotify Connect device"
 
 
-AVAHI_BROWSE_TIMEOUT_SECONDS = 8
+AVAHI_BROWSE_WINDOW_SECONDS = 2.5
+AVAHI_BROWSE_MAX_BYTES = 262_144
 
 
-def browse_spotify_connect() -> str:
+def browse_spotify_connect(window_seconds: float = AVAHI_BROWSE_WINDOW_SECONDS) -> str:
     """Return Avahi's parsable `_spotify-connect._tcp` dump.
 
-    `--terminate --resolve` waits until every discovered service is resolved or
-    Avahi gives up, which on a busy LAN can exceed a few seconds. Keep stdout
-    from a timed-out browse so already-resolved speakers are not discarded.
+    Listen for a bounded live browse window rather than passing `--terminate`,
+    which exits as soon as Avahi dumps its local cache before sleeping LAN
+    speakers reply to mDNS queries.
     """
     command = [
-        "avahi-browse", "--resolve", "--parsable", "--terminate",
+        "avahi-browse", "--resolve", "--parsable",
         "_spotify-connect._tcp",
     ]
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=AVAHI_BROWSE_TIMEOUT_SECONDS,
-            check=False,
             env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
-        return result.stdout or ""
-    except subprocess.TimeoutExpired as error:
-        stdout = error.stdout or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if stdout.strip():
-            return stdout
-        raise ConnectError("Spotify Connect discovery is unavailable") from error
     except OSError as error:
         raise ConnectError("Spotify Connect discovery is unavailable") from error
 
+    chunks: list[bytes] = []
+    total_bytes = 0
+    stdout = proc.stdout
+    if stdout is None:
+        proc.kill()
+        proc.wait()
+        raise ConnectError("Spotify Connect discovery is unavailable")
 
-def discover_receivers(include_volume: bool = False) -> list[dict[str, Any]]:
-    stdout = browse_spotify_connect()
+    fd = stdout.fileno()
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(fd, selectors.EVENT_READ)
+        deadline = time.monotonic() + max(0.2, window_seconds)
+        while total_bytes < AVAHI_BROWSE_MAX_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            events = selector.select(remaining)
+            if not events:
+                break
+            data = os.read(fd, min(4096, AVAHI_BROWSE_MAX_BYTES - total_bytes))
+            if not data:
+                break
+            chunks.append(data)
+            total_bytes += len(data)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            drain_deadline = time.monotonic() + 1.5
+            while total_bytes < AVAHI_BROWSE_MAX_BYTES:
+                remaining = drain_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                events = selector.select(remaining)
+                if not events:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                data = os.read(fd, min(4096, AVAHI_BROWSE_MAX_BYTES - total_bytes))
+                if not data:
+                    break
+                chunks.append(data)
+                total_bytes += len(data)
+            if proc.poll() is None:
+                proc.kill()
+        selector.close()
+        stdout.close()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    output = b"".join(chunks).decode("utf-8", errors="replace")
+    if output.strip():
+        return output
+    if proc.returncode not in (0, -15, 143):
+        raise ConnectError("Spotify Connect discovery is unavailable")
+    return ""
+
+
+def discover_receivers(
+    include_volume: bool = False,
+    window_seconds: float = AVAHI_BROWSE_WINDOW_SECONDS,
+) -> list[dict[str, Any]]:
+    stdout = browse_spotify_connect(window_seconds)
 
     discovered: dict[str, dict[str, Any]] = {}
+    seen_endpoints: set[tuple[str, int, str]] = set()
     for line in stdout.splitlines():
         if not line.startswith("=;"):
             continue
@@ -341,6 +396,10 @@ def discover_receivers(include_volume: bool = False) -> list[dict[str, Any]]:
                 continue
             txt = parse_txt(parts[9])
             cpath = endpoint_path(txt.get("cpath", "/"))
+            endpoint = (address, port, cpath)
+            if endpoint in seen_endpoints:
+                continue
+            seen_endpoints.add(endpoint)
             version = txt.get("version", "1.0")[:32]
             query = urllib.parse.urlencode({"action": "getInfo", "version": version})
             info = request_json(address, port, f"{cpath}?{query}")
@@ -383,12 +442,12 @@ def discover_receivers(include_volume: bool = False) -> list[dict[str, Any]]:
     return sorted(discovered.values(), key=lambda item: item["name"].casefold())
 
 
-def find_receiver(device_id: str, attempts: int = 5) -> dict[str, Any] | None:
+def find_receiver(device_id: str, attempts: int = 3) -> dict[str, Any] | None:
     """Resolve a receiver, tolerating the brief sleep after a playback transfer."""
     for attempt in range(max(1, attempts)):
         try:
             receiver = next(
-                (item for item in discover_receivers() if item["id"] == device_id),
+                (item for item in discover_receivers(window_seconds=2.0) if item["id"] == device_id),
                 None,
             )
             if receiver is not None:

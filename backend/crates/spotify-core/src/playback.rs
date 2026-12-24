@@ -654,11 +654,18 @@ impl PlaybackCoordinator {
                     DeviceCapabilities::full_connect(obs.supports_volume)
                 };
                 let volume = lan.and_then(|l| l.volume_percent).or(obs.volume_percent);
+                let name = if (obs.name.is_empty() || obs.name == obs.id)
+                    && let Some(lan_name) = lan.map(|l| l.name.as_str()).filter(|n| !n.is_empty())
+                {
+                    lan_name.to_string()
+                } else {
+                    obs.name.clone()
+                };
                 by_id.insert(
                     obs.id.clone(),
                     Device {
                         id: obs.id.clone(),
-                        name: obs.name.clone(),
+                        name,
                         device_type: obs.device_type.clone(),
                         is_local: false,
                         is_active: obs.is_active,
@@ -1207,5 +1214,38 @@ mod tests {
         assert_eq!(coord.receiver.lifecycle, ReceiverLifecycle::Stopped);
         assert!(coord.receiver.error_code.is_empty());
         assert!(coord.receiver.error_message.is_empty());
+    }
+
+    #[test]
+    fn connect_device_with_raw_id_name_falls_back_to_lan_friendly_name() {
+        let mut coord = PlaybackCoordinator::new("local-1".into(), "Omarchy".into(), 320);
+        let id = "7a22488d45cc7259f48adee484b6446954e386aa";
+        coord.apply_lan_discovery(vec![LanDeviceObservation {
+            id: id.into(),
+            name: "Lyd på fuggeln".into(),
+            device_type: "Speaker".into(),
+            brand: "JBL".into(),
+            model: "BAR_800".into(),
+            activation_required: true,
+            volume_percent: None,
+            observed_at_ms: 1000,
+        }]);
+        coord.apply_connect_cluster(ConnectClusterObservation {
+            active_device_id: id.into(),
+            devices: vec![ConnectDeviceObservation {
+                id: id.into(),
+                name: id.into(),
+                device_type: "Speaker".into(),
+                is_active: true,
+                supports_volume: true,
+                is_restricted: false,
+                volume_percent: Some(30),
+            }],
+            playing: true,
+            ..Default::default()
+        });
+        let devices = coord.devices();
+        let speaker = devices.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(speaker.name, "Lyd på fuggeln");
     }
 }

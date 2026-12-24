@@ -921,6 +921,16 @@ pub mod connect {
     }
 
     #[derive(Clone, PartialEq, Message)]
+    pub struct DeviceAlias {
+        #[prost(uint32, tag = "1")]
+        pub id: u32,
+        #[prost(string, tag = "2")]
+        pub display_name: String,
+        #[prost(bool, tag = "3")]
+        pub is_group: bool,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
     pub struct DeviceInfo {
         #[prost(bool, tag = "1")]
         pub can_play: bool,
@@ -944,6 +954,10 @@ pub mod connect {
         pub brand: String,
         #[prost(string, tag = "15")]
         pub model: String,
+        #[prost(uint32, tag = "19")]
+        pub selected_alias_id: u32,
+        #[prost(map = "uint32, message", tag = "20")]
+        pub device_aliases: HashMap<u32, DeviceAlias>,
     }
 
     #[derive(Clone, PartialEq, Message)]

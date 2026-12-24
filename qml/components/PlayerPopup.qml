@@ -35,6 +35,7 @@ QQ.Popup {
         if (mode === "devices") {
             svc.devicePicker = true
             svc.rpc("devices.list", {refresh:true})
+            svc.discoverLan(true)
         }
         field.text = mode === "makeCopy" ? media.name : ""
         open()
@@ -65,13 +66,12 @@ QQ.Popup {
                     add("", function() { popup.svc.rpc("devices.select", {device_id:device.id}); popup.close() },
                         popup.svc.t("select").arg(device.name))
             })
-            add("refresh", function() { popup.svc.rpc("devices.list", {refresh:true}) })
+            add("refresh", function() {
+                popup.svc.rpc("devices.list", {refresh:true})
+                popup.svc.discoverLan(true)
+            })
             if (svc.system.capabilities && svc.system.capabilities.lan_discovery)
-                add("discoverLan", function() {
-                    popup.svc.rpc("devices.discover_lan", {}, function(data) {
-                        if (data && data.partial) popup.svc.tell(popup.svc.t("partial"))
-                    })
-                })
+                add("discoverLan", function() { popup.svc.discoverLan(false) }, "", false, svc.discoveringLan)
         } else if (mode === "sleep") {
             for (let mins of [15, 30, 45, 60, 90]) {
                 add("", function() { popup.svc.rpc("sleep.set", {mode:"minutes", minutes:mins}); popup.close() },

@@ -1676,6 +1676,7 @@ impl ReceiverState {
                     client_id: KEYMASTER_CLIENT_ID.into(),
                     brand: "Omarchy".into(),
                     model: "Omarchy Spotify".into(),
+                    ..Default::default()
                 }),
                 player_state: Some(player_state),
             }),
