@@ -20,7 +20,8 @@ Item {
     readonly property string runtime: decodeURIComponent(String(Qt.resolvedUrl("../../packaging/scripts/runtime.sh")).replace(/^file:\/\//, ""))
 
     function wake() {
-        if (protocol.connected || connecting || installing) return
+        if ((protocol.connected && activeSocket && activeSocket.connected) || connecting || installing) return
+        if (protocol.connected) protocol.closed()
         protocol.backoff.stop()
         protocol.suspended = false
         protocol.retries = 0
@@ -54,6 +55,7 @@ Item {
     function disconnectSocket() {
         connecting = false
         socketLoader.active = false
+        if (protocol.connected) protocol.closed()
     }
 
     function check() {
@@ -125,7 +127,6 @@ Item {
         }
         onFault: code => {
             root.disconnectSocket()
-            if (protocol.connected) protocol.closed()
         }
     }
 

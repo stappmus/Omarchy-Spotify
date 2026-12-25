@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.6 (2026-12-25)
+
+- Fix the in-app backend update flow leaving the client permanently disconnected
+  after `runtime.sh install`: `BackendSocket.disconnectSocket()` now calls
+  `protocol.closed()` when tearing down the old socket, and `wake()` verifies
+  the live socket state before returning early so the plugin reconnects
+  immediately to the updated daemon.
+
 ## 2.1.5 (2026-12-24)
 
 - Replace `avahi-browse --terminate` in `spotify-connect-device.py` with a
