@@ -23,6 +23,9 @@ QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner \
   -import "$repo_root" \
   -o -,txt
 
+echo "==> Quickshell integration tests"
+bash packaging/scripts/test-quickshell.sh
+
 echo "==> LAN helper and shell script syntax"
 python3 packaging/helpers/spotify-connect-device.py self-test >/dev/null
 bash -n packaging/scripts/runtime.sh packaging/scripts/uninstall.sh packaging/scripts/test.sh
