@@ -1,5 +1,152 @@
 # Changelog
 
+## 2.1.6 (2026-12-25)
+
+- Fix the in-app backend update flow leaving the client permanently disconnected
+  after `runtime.sh install`: `BackendSocket.disconnectSocket()` now calls
+  `protocol.closed()` when tearing down the old socket, and `wake()` verifies
+  the live socket state before returning early so the plugin reconnects
+  immediately to the updated daemon.
+
+## 2.1.5 (2026-12-24)
+
+- Replace `avahi-browse --terminate` in `spotify-connect-device.py` with a
+  bounded 2.5 s live mDNS browse window so sleeping LAN Spotify Connect
+  speakers (such as JBL soundbars) are reliably discovered even on a cold
+  Avahi cache.
+- Trigger a silent, deduplicated LAN speaker discovery automatically when
+  opening or refreshing the Devices popup.
+- Decode `DeviceInfo.selected_alias_id` and `DeviceInfo.device_aliases`
+  (`map<uint32, DeviceAlias>`) in the native Connect protobuf layer and fall
+  back to LAN friendly names when a receiver reports its raw device ID as
+  `DeviceInfo.name`.
+
+## 2.1.4 (2026-12-23)
+
+- Match Spotify's exact AP keepalive cadence (`Ping` -> wait 60s -> `Pong` ->
+  `PongAck` -> wait 60s -> `Ping`) instead of replying immediately at `0s`,
+  preventing 2-minute idle-socket resets (`Connection reset by peer`) by
+  Spotify edge servers / NAT gateways.
+- Quietly retire the idle local receiver to `Stopped` (with no error banner)
+  when an AP disconnect occurs while a remote device is active, prevent local
+  receiver errors from leaking onto remote playback snapshots, and clear
+  transient `worker_disconnected` state immediately when transparent AP
+  reconnect succeeds.
+
+## 2.1.3 (2026-12-23)
+
+- Unify `ConnectObserver` onto a single shared `SpotifySession::observer()` so
+  transferring from the local receiver to Chromecast / Google TV / Connect
+  devices always sees the live active device instead of an empty second
+  observer.
+- Broadcast authoritative `Cluster` snapshots returned by `put_player_state`
+  into the shared dealer stream, populate non-empty `context_uri`/`context_url`,
+  `queue_revision`, and `is_buffering` on local `PlayerState`, and refresh
+  `started_playing_at` whenever local playback reactivates so bidirectional
+  transfers (local → remote and remote → local) settle cleanly.
+- Add automatic Zeroconf LAN-activation fallback when a remote Connect device
+  on the local network refuses an initial transfer.
+
+## 2.1.2 (2026-12-23)
+
+- Clear stale `has_loaded_media` state on receiver `Error` and `Recovering`
+  transitions while keeping `resume_preview` intact, so clicking Play/Resume
+  after a Spotify AP reset seamlessly resumes the paused track at its saved
+  position instead of sending a no-op `Play` to a fresh receiver.
+- Ensure `ensure_local_worker_started` revalidates/reconnects the Spotify AP
+  session before starting a recovered local receiver, and clear transient
+  `worker_disconnected` banners once recovery succeeds.
+
+## 2.1.1 (2026-12-23)
+
+- Transparently reconnect closed or idle-expired Spotify AP sessions in
+  `require_session` and the background Connect observer using stored
+  credentials while preserving `account_gen`, eliminating spurious
+  `"Log in to Spotify first."` errors after sleep, idle periods, or network
+  changes.
+- Watch AP close events directly in both the Connect observer and local audio
+  receiver, and log AP disconnects at `info` level for diagnostics.
+- Notify dropped deferred RPC callbacks in `Service.qml` on daemon suspend or
+  reset so `BrowserModel` can never stay stuck on `"Loading…"`.
+
+## 2.1.0 (2026-12-23)
+
+- Replace all `librespot` and `protobuf` v3 dependencies with a self-contained
+  native Spotify Rust crate (`spotify-native`), cutting 100 crates from
+  `Cargo.lock` and shrinking the release binary by ~37%.
+- Unify browsing, Connect observation, and local playback onto a single
+  `NativeSession` (one AP connection, one Dealer WebSocket, zero subprocesses),
+  with in-process Premium verification, split reader/writer Shannon framing,
+  and AP/Dealer liveness timeouts with automatic reconnect.
+- Upgrade local audio playback with sparse `RangeMap` progressive CDN
+  streaming and parallel on-demand Range fetching for fast start/seeking,
+  1 GiB `0700`/`0600` encrypted disk cache, 80 ms PipeWire/PulseAudio buffer
+  with clickless fade-out drains on pause/stop/seek, latency-compensated
+  progress, per-sample volume ramping, and debounced Connect `PutState`
+  publishing.
+- Restore v1's 4× wheel scroll speed (`FastScrollHandler.qml`) across browse,
+  player, mini-player, settings, and shortcut help lists while preserving
+  native trackpad pixel scrolling.
+
+## 2.0.2 (2026-12-22)
+
+- Stop systemd user units individually in `packaging/scripts/runtime.sh` and
+  `packaging/scripts/uninstall.sh` so a missing legacy `omarchy-spotifyd.service`
+  unit cannot prevent `omarchy-spotify.socket` and `omarchy-spotify.service`
+  from stopping cleanly during upgrades or uninstall.
+- Pin `Validate plugin` CI to Omarchy 4.6 (`4d0085be342243ad8c67a902b73c50ffe05d8b87`)
+  so `omarchy plugin validate` runs in CI.
+
+## 2.0.1 (2026-12-22)
+
+- Add one-click **Set up & continue** / **Update & continue** directly in the
+  mini-player, full player, and Settings so first-time installs, v1-to-v2
+  upgrades, and future backend updates no longer require manually running a
+  terminal command.
+- Download attested prebuilt GitHub Release binaries (`x86_64` and `aarch64`)
+  in `packaging/scripts/runtime.sh install` after verifying SHA-256 checksums
+  and GitHub build provenance (`gh attestation verify` bound to the release tag,
+  workflow identity, commit digest, and GitHub-hosted runners), falling back
+  automatically to a locked local Cargo build whenever an attested release is
+  unavailable or local backend sources differ.
+- Automatically stop and remove legacy v1 `omarchy-spotifyd.service` units and
+  lingering session workers during runtime installation, and detect running
+  backend version mismatches against `manifest.json` in both `runtime.sh check`
+  and the live UI.
+
+## 2.0.0 (2026-12-22)
+
+- Rebuild the native backend as a three-crate Rust workspace (`spotify-core`,
+  `spotify-providers`, `spotify-daemon`) speaking versioned NDJSON Protocol v2
+  over a private same-UID Unix socket (`SO_PEERCRED` verified, 1 MiB bounded
+  framing).
+- Add systemd user socket activation (`omarchy-spotify.socket` and
+  `omarchy-spotify.service`) with Automatic observation mode by default: zero
+  idle background processes when closed and not playing, waking automatically
+  on interaction (~22 MiB RAM while connected and browsing).
+- Isolate local PulseAudio/PipeWire decoding into a separate same-binary
+  `audio-worker` child process spawned only during local playback, reclaiming
+  100% of decoder and audio memory on stop or idle sleep.
+- Isolate Spotify Premium entitlement verification in a short-lived
+  `auth-probe` child process so non-Premium accounts never terminate the main
+  daemon, and distinguish offline/delayed entitlement checks from confirmed
+  non-Premium accounts.
+- Replace playback and device polling with push-driven Spotify Connect dealer
+  updates and an authoritative `PlaybackCoordinator` publishing per-action
+  capabilities (`local`, `lan`, `connect`, `unavailable`) and staged transfer
+  progress.
+- Add a single `0600` XDG state credential vault (`O_NOFOLLOW` + `fstat`
+  verified) with automatic one-time migration from v1.1 credentials, removing
+  legacy `spotifyd` fallback and Developer-app OAuth PKCE code.
+- Harden LAN/Sonos activation and control: pass credentials strictly over
+  private stdin JSON, remove plaintext bearer-token LAN fallback, run Sonos
+  UPnP commands through per-device actor queues, fix seek units to seconds, and
+  support all six Sonos play modes including `SHUFFLE_REPEAT_ONE`.
+- Rebuild the QML UI modularly (~3,700 LOC) using native Omarchy shell controls
+  (`Ui.ToggleSwitch`, `Ui.Dropdown`, `Ui.TextField`) and theme tokens, with a
+  unified `ActionRegistry`, `--mock` daemon mode, and 58 automated Rust + Qt
+  Quick tests.
+
 ## 1.1.0 (2026-11-13)
 
 - Replace mandatory personal Developer apps and separate playback grants with
