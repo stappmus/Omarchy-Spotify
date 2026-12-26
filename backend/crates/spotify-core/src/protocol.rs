@@ -620,6 +620,7 @@ pub struct SystemNotice {
 pub enum SuspendingReason {
     Idle,
     Shutdown,
+    PlayerClosed,
 }
 
 // --- Typed RPC parameter structs ---
@@ -640,6 +641,8 @@ pub struct SetDemandParams {
     pub surfaces_visible: bool,
     #[serde(default)]
     pub devices_visible: bool,
+    #[serde(default)]
+    pub full_player_closed: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

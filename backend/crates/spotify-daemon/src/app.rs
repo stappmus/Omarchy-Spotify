@@ -1221,6 +1221,14 @@ impl AppController {
                     .filter(|d| d.surfaces_visible)
                     .count();
                 let devices_view_open = st.client_demands.values().any(|d| d.devices_visible);
+                if visible_surfaces == 0
+                    && st.client_demands.values().any(|d| d.full_player_closed)
+                    && self.pending_mutations.load(Ordering::Acquire) == 0
+                {
+                    self.bus.emit_suspending(SuspendingReason::PlayerClosed);
+                    let _ = self.shutdown_tx.send(true);
+                    return;
+                }
                 let snap = st.coordinator.snapshot();
                 let is_active_status = matches!(
                     snap.status,
@@ -2207,7 +2215,7 @@ impl Handler for Arc<AppController> {
                             client_id,
                             SetDemandParams {
                                 surfaces_visible: params.surfaces_visible,
-                                devices_visible: false,
+                                ..Default::default()
                             },
                         );
                         st.idle_since = None;
@@ -2226,9 +2234,23 @@ impl Handler for Arc<AppController> {
                     }))
                 }
                 "system.set_demand" => {
-                    let params: SetDemandParams = serde_json::from_value(req.params)
+                    let mut params: SetDemandParams = serde_json::from_value(req.params)
                         .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, e.to_string()))?;
                     let mut st = self.inner.lock().await;
+                    if params.surfaces_visible {
+                        for demand in st.client_demands.values_mut() {
+                            demand.full_player_closed = false;
+                        }
+                        params.full_player_closed = false;
+                    } else if st
+                        .client_demands
+                        .iter()
+                        .any(|(id, d)| *id != client_id && d.surfaces_visible)
+                    {
+                        params.full_player_closed = false;
+                    } else if let Some(previous) = st.client_demands.get(&client_id) {
+                        params.full_player_closed |= previous.full_player_closed;
+                    }
                     st.client_demands.insert(client_id, params);
                     st.idle_since = None;
                     Ok(json!({}))

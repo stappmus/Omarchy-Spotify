@@ -120,6 +120,7 @@ Item {
             }
         }
         onRetry: root.connectNow()
+        onReopenRequested: Qt.callLater(root.wake)
         onExhausted: {
             root.disconnectSocket()
             root.setupNeeded = true

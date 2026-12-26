@@ -20,10 +20,11 @@ Item {
         if (loader.page) loader.page.start(payload)
     }
     function close() {
+        if (!opened) return
         opened = false
         if (service) {
             service.devicePicker = false
-            service.surface("full", false)
+            service.closeFullPlayer()
         }
     }
     function dismiss() {

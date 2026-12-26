@@ -142,6 +142,11 @@ Item {
         if (shown) transport.wake()
     }
 
+    function closeFullPlayer() {
+        surface("full", false)
+        if (!client.surfacesVisible) client.demand(true)
+    }
+
     function isAccountScoped(method) {
         return !method.startsWith("system.") && !method.startsWith("auth.")
     }

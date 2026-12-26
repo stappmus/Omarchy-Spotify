@@ -370,7 +370,7 @@ Separates **Observed** state from **Requested** pending intent so the UI never f
 | --- | --- | --- |
 | `system.hello` | `{ "client_name": "omarchy-shell", "client_version": "2.0.0", "surfaces_visible": false }` | `{ "revision": u64, "snapshot": FullSnapshot }` |
 | `system.get_snapshot` | `{}` | `{ "revision": u64, "snapshot": FullSnapshot }` |
-| `system.set_demand` | `{ "surfaces_visible": bool, "devices_visible": bool }` | `{}` |
+| `system.set_demand` | `{ "surfaces_visible": bool, "devices_visible": bool, "full_player_closed"?: bool }` | `{}` |
 | `system.update_config` | `{ "device_name"?: string, "bitrate_kbps"?: u16, "idle_shutdown_minutes"?: u32, "observation_mode"?: string }` | `{ "system": SystemState }` |
 | `system.cancel` | `{ "request_id": u64 }` | `{ "cancelled": bool }` |
 | `system.diagnostics` | `{}` | `{ "report": string, "structured": { ... } }` (redacted) |
@@ -453,4 +453,4 @@ Separates **Observed** state from **Requested** pending intent so the UI never f
 | `playlists.changed` | `{ "sidebar_playlists": [MediaItem], "changed_playlist_id"?: string }` | Playlist created, edited, copied, or removed |
 | `sleep.changed` | `SleepState` | Sleep timer set, cleared, or triggered |
 | `system.notice` | `{ "level": "info" \| "warning" \| "error", "code": string, "message": string }` | Non-fatal user-facing status/toast |
-| `system.suspending` | `{ "reason": "idle" \| "shutdown" }` | Intentional daemon exit; QML must NOT auto-reconnect |
+| `system.suspending` | `{ "reason": "idle" \| "shutdown" \| "player_closed" }` | Intentional daemon exit. Reconnect after `player_closed` only if a player reopened. |

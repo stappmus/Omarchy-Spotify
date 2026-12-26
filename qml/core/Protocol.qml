@@ -11,6 +11,8 @@ QtObject {
     property int connections: 0
     property bool surfacesVisible: false
     property bool devicesVisible: false
+    property bool fullPlayerClosed: false
+    onSurfacesVisibleChanged: if (surfacesVisible) fullPlayerClosed = false
     property int retries: 0
     property double revision: -1
     property double generation: -1
@@ -21,6 +23,7 @@ QtObject {
     signal snapshot(var data)
     signal eventReceived(string name, var data)
     signal retry()
+    signal reopenRequested()
     signal exhausted()
     signal fault(string code)
 
@@ -58,8 +61,12 @@ QtObject {
             })
     }
 
-    function demand() {
-        if (ready) request("system.set_demand", {surfaces_visible: surfacesVisible, devices_visible: devicesVisible})
+    function demand(closedFullPlayer) {
+        if (closedFullPlayer && !surfacesVisible) fullPlayerClosed = true
+        if (!ready) return
+        let params = {surfaces_visible: surfacesVisible, devices_visible: devicesVisible}
+        if (fullPlayerClosed) params.full_player_closed = true
+        if (request("system.set_demand", params)) fullPlayerClosed = false
     }
 
     function request(method, params, callback) {
@@ -111,6 +118,7 @@ QtObject {
             backoff.stop()
             eventReceived(msg.event, msg.data)
             closed()
+            if (msg.data.reason === "player_closed" && surfacesVisible) reopenRequested()
             return
         }
         if (msg.revision <= revision) return

@@ -160,6 +160,9 @@ dependencies are `libpulse`, `openssl`, `pkg-config`, Cargo/Rust (for source
 fallback), and optionally `avahi` + `python3` for LAN/Sonos speaker discovery
 and activation.
 
+Closing the full player with no mini-player open stops local playback and
+shuts down the daemon. Reopening a player restores your saved login.
+
 ## Log in with Spotify
 
 Choose **Log in with Spotify**, approve the pairing prompt on Spotify's website,

@@ -47,6 +47,28 @@ TestCase {
         compare(last().account_gen, 7)
         compare(last().params, {percent:25,live:true})
     }
+    function test_fullPlayerCloseBeforeHandshake() {
+        wire.surfacesVisible = false
+        wire.demand(true)
+        sync(0)
+        compare(last().params, {surfaces_visible:false, devices_visible:false, full_player_closed:true})
+        wire.demand()
+        compare(last().params, {surfaces_visible:false, devices_visible:false})
+    }
+    function test_fullPlayerReopenCancelsQueuedClose() {
+        wire.surfacesVisible = false
+        wire.demand(true)
+        wire.surfacesVisible = true
+        sync(0)
+        compare(last().params, {surfaces_visible:true, devices_visible:false})
+    }
+    function test_fullPlayerReopensAfterShutdownRace() {
+        sync(0)
+        let reopens = 0
+        wire.reopenRequested.connect(function() { reopens++ })
+        push("system.suspending", 1, {reason:"player_closed"})
+        compare(reopens, 1)
+    }
     function test_staleReply() {
         sync(0)
         let code = ""
