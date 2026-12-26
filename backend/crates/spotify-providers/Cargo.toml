@@ -1,0 +1,29 @@
+[package]
+name = "spotify-providers"
+description = "External integrations for Omarchy Spotify: native Spotify adapter, local audio engine, credential vault, LAN/Sonos, and MPRIS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+log.workspace = true
+mpris-server.workspace = true
+prost.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+spotify-core = { path = "../spotify-core" }
+spotify-native = { path = "../spotify-native" }
+tokio.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+url.workspace = true
