@@ -1,44 +1,51 @@
-[package]
-name = "omarchy-spotify-backend"
-version = "1.1.0"
-edition = "2024"
-rust-version = "1.87"
-license = "MIT"
-description = "Plugin-owned Spotify Connect playback backend for QuickshellSpotify"
+[workspace]
+resolver = "2"
+members = [
+    "crates/spotify-core",
+    "crates/spotify-native",
+    "crates/spotify-providers",
+    "crates/spotify-daemon",
+]
 
-[dependencies]
+[workspace.package]
+version = "2.1.6"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.dependencies]
+aes = "0.8"
 anyhow = "1.0"
-clap = { version = "4.5", features = ["derive"] }
-env_logger = { version = "0.11", default-features = false }
-hex = "0.4"
-librespot-connect = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
-librespot-core = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false, features = ["native-tls"] }
-librespot-metadata = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
-librespot-oauth = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
-librespot-playback = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false, features = ["pulseaudio-backend"] }
-librespot-protocol = { git = "https://github.com/stappmus/librespot", rev = "6d3ecd76115c08a5e606d6f6d2181932314afed2", default-features = false }
+base64 = "0.22"
 bytes = "1"
-http = "1"
-protobuf = "3.7"
-prost = "0.14"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+ctr = "0.9"
+env_logger = { version = "0.11", default-features = false }
+flate2 = "1.1"
 futures = "0.3"
-rand = "0.9"
-url = "2.5"
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+libpulse-binding = "2.30"
+libpulse-simple-binding = "2.29"
 log = "0.4"
 mpris-server = { version = "=0.10.0", features = ["tokio"] }
+num-bigint = "0.4"
+prost = "0.14"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+rsa = { version = "0.9", default-features = false, features = ["sha1"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
-tokio = { version = "1.47", features = ["io-util", "io-std", "macros", "net", "rt", "signal", "sync", "time"] }
-toml = "0.9"
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis", "mp3"] }
+tokio = { version = "1.47", features = ["io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+url = "2.5"
 
 [profile.release]
 codegen-units = 1
 lto = "thin"
 strip = true
 panic = "abort"
-
-[dev-dependencies]
-rspotify-model = "0.16"
