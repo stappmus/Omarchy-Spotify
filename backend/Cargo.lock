@@ -2000,6 +2000,7 @@ dependencies = [
  "spotify-core",
  "spotify-native",
  "tokio",
+ "toml_edit",
  "url",
 ]
 

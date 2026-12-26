@@ -192,11 +192,7 @@ async fn run(cli: Cli) -> Result<()> {
 }
 
 fn resolve_vault(state_dir: Option<PathBuf>, cache_dir: Option<PathBuf>) -> CredentialVault {
-    let defaults = CredentialVault::default_paths();
-    CredentialVault::new(
-        state_dir.unwrap_or_else(|| defaults.state_dir().to_path_buf()),
-        cache_dir.unwrap_or_else(|| defaults.cache_dir().to_path_buf()),
-    )
+    CredentialVault::default_paths().with_directory_overrides(state_dir, cache_dir)
 }
 
 fn default_helper_path() -> PathBuf {

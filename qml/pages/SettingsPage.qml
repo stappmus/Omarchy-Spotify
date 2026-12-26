@@ -23,7 +23,11 @@ Flickable {
         spacing: 8
         RowLayout {
             Label { Layout.fillWidth: true; text: panel.svc.auth.display_name || panel.svc.auth.username || ""; font.bold: true }
-            ControlButton { label: panel.svc.t("logout"); onClicked: panel.svc.authenticate("logout") }
+            ControlButton {
+                label: panel.svc.t(panel.svc.logoutBusy ? "signingOut" : "logout")
+                enabled: !panel.svc.logoutBusy
+                onClicked: panel.svc.authenticate("logout")
+            }
         }
         Repeater {
             model: panel.schema.map(option => ({option:option, page:panel}))

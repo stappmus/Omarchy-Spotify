@@ -121,6 +121,8 @@ struct ReceiverIdentity {
 pub struct CredentialVault {
     state_dir: PathBuf,
     cache_dir: PathBuf,
+    legacy_cache_dir: Option<PathBuf>,
+    legacy_config_path: Option<PathBuf>,
 }
 
 impl CredentialVault {
@@ -128,6 +130,8 @@ impl CredentialVault {
         Self {
             state_dir,
             cache_dir,
+            legacy_cache_dir: None,
+            legacy_config_path: None,
         }
     }
 
@@ -140,10 +144,35 @@ impl CredentialVault {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".cache"));
-        Self::new(
+        let config_base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".config"));
+        let mut vault = Self::new(
             state_base.join("omarchy-spotify"),
             cache_base.join("omarchy-spotify"),
-        )
+        );
+        vault.legacy_cache_dir = Some(cache_base.join("spotifyd"));
+        vault.legacy_config_path = Some(config_base.join("omarchy-spotify/spotifyd.conf"));
+        vault
+    }
+
+    pub fn with_directory_overrides(
+        mut self,
+        state_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
+    ) -> Self {
+        if state_dir.is_some() || cache_dir.is_some() {
+            self.legacy_config_path = None;
+            self.legacy_cache_dir = cache_dir.clone();
+        }
+        if let Some(dir) = state_dir {
+            self.state_dir = dir;
+        }
+        if let Some(dir) = cache_dir {
+            self.cache_dir = dir;
+        }
+        self
     }
 
     pub fn state_dir(&self) -> &Path {
@@ -320,6 +349,9 @@ impl CredentialVault {
 
     /// Strictly read-only check whether stored credentials exist (v2 or migratable v1.1).
     pub fn inspect_has_credentials(&self) -> bool {
+        if self.sign_out_pending() {
+            return false;
+        }
         if self.load_credentials().ok().flatten().is_some() {
             return true;
         }
@@ -344,6 +376,9 @@ impl CredentialVault {
     /// `$XDG_STATE_HOME/omarchy-spotify/oauth/credentials.json` and removes the
     /// legacy file once v2 storage succeeds (H17).
     pub fn load_or_migrate_credentials(&self) -> Result<Option<StoredCredentials>> {
+        if self.sign_out_pending() {
+            return Ok(None);
+        }
         if let Some(parsed) = self.load_credentials()? {
             return Ok(Some(parsed));
         }
@@ -366,7 +401,6 @@ impl CredentialVault {
         let mut errors = Vec::new();
         for path in [
             self.credentials_path(),
-            self.v1_credentials_path(),
             self.resume_path(),
             self.local_history_path(),
         ] {
@@ -376,11 +410,116 @@ impl CredentialVault {
                 errors.push(format!("{}: {e}", path.display()));
             }
         }
+        if let Err(e) = Self::clear_legacy_credentials_at(&self.state_dir) {
+            errors.push(e.to_string());
+        }
         if let Err(e) = self.cleanup_abandoned_staging_dirs() {
             errors.push(format!("staging cleanup: {e}"));
         }
         if !errors.is_empty() {
             bail!("failed to clear credentials cleanly: {}", errors.join("; "));
+        }
+        Ok(())
+    }
+
+    fn sign_out_marker(&self) -> PathBuf {
+        self.state_dir.join("sign-out-pending")
+    }
+
+    pub fn sign_out_pending(&self) -> bool {
+        self.sign_out_marker().try_exists().unwrap_or(true)
+    }
+
+    /// Keep a durable block on session restore until every credential path is clear.
+    pub fn finish_sign_out(&self) -> Result<()> {
+        let marker = self.sign_out_marker();
+        let mut errors = Vec::new();
+        if let Err(err) = Self::write_private_atomic(&marker, b"") {
+            errors.push(err.to_string());
+        }
+        if let Err(err) = self.clear_credentials() {
+            errors.push(err.to_string());
+        }
+        let mut roots = Vec::new();
+        roots.extend(self.legacy_cache_dir.iter().cloned());
+        if let Some(config) = &self.legacy_config_path {
+            match fs::read_to_string(config) {
+                Ok(contents) => match contents.parse::<toml_edit::DocumentMut>() {
+                    Ok(doc) => {
+                        for section in ["global", "spotifyd"] {
+                            let Some(settings) = doc.get(section) else {
+                                continue;
+                            };
+                            let Some(table) = settings.as_table_like() else {
+                                errors.push(format!("invalid legacy settings in [{section}]"));
+                                continue;
+                            };
+                            if let Some(path) = table.get("cache_path") {
+                                match path.as_str() {
+                                    Some(path) => roots.push(PathBuf::from(path)),
+                                    None => {
+                                        errors.push(format!("invalid cache_path in [{section}]"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => errors.push("could not parse legacy Spotify settings".to_string()),
+                },
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => errors.push(format!("could not read legacy Spotify settings: {err}")),
+            }
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        for root in roots {
+            if let Err(err) = Self::clear_legacy_credentials_at(&root) {
+                errors.push(err.to_string());
+            }
+        }
+        if !errors.is_empty() {
+            bail!("failed to clear credentials cleanly: {}", errors.join("; "));
+        }
+        fs::remove_file(marker)?;
+        Ok(())
+    }
+
+    fn clear_legacy_credentials_at(root: &Path) -> Result<()> {
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || root.parent().is_none()
+        {
+            bail!("unsafe legacy credential root: {}", root.display());
+        }
+        let root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        if root.parent().is_none() {
+            bail!("unsafe legacy credential root: {}", root.display());
+        }
+        let mut errors = Vec::new();
+        for kind in ["oauth", "zeroconf"] {
+            let folder = root.join(kind);
+            match fs::symlink_metadata(&folder) {
+                Ok(meta) if meta.is_dir() => {
+                    let path = folder.join("credentials.json");
+                    if let Err(err) = fs::remove_file(&path)
+                        && err.kind() != std::io::ErrorKind::NotFound
+                    {
+                        errors.push(format!("{}: {err}", path.display()));
+                    }
+                }
+                Ok(_) => errors.push(format!("not a credential directory: {}", folder.display())),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => errors.push(format!("{}: {err}", folder.display())),
+            }
+        }
+        if !errors.is_empty() {
+            bail!("{}", errors.join("; "));
         }
         Ok(())
     }
@@ -488,12 +627,15 @@ impl CredentialVault {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let name = entry.file_name();
             if let Some(s) = name.to_str()
                 && s.starts_with(".login-staging-")
+                && let Err(err) = fs::remove_dir_all(entry.path())
+                && err.kind() != std::io::ErrorKind::NotFound
             {
-                let _ = fs::remove_dir_all(entry.path());
+                return Err(err.into());
             }
         }
         Ok(())
@@ -558,6 +700,76 @@ mod tests {
         vault.clear_credentials().unwrap();
         assert!(vault.load_credentials().unwrap().is_none());
         let _ = fs::remove_dir_all(vault.state_dir().parent().unwrap());
+    }
+
+    #[test]
+    fn sign_out_clears_legacy_paths_and_blocks_restore_until_retry_succeeds() {
+        let mut vault = temp_vault("sign-out-retry");
+        let root = vault.state_dir().parent().unwrap().to_path_buf();
+        let default_cache = root.join("spotifyd");
+        let configured_cache = root.join("custom-cache");
+        let config_path = root.join("spotifyd.conf");
+        vault.legacy_cache_dir = Some(default_cache.clone());
+        vault.legacy_config_path = Some(config_path.clone());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            config_path,
+            format!(
+                "[global]\ncache_path = {:?}\n",
+                configured_cache.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+
+        let durable = vault.state_dir().join("zeroconf/credentials.json");
+        let default = default_cache.join("oauth/credentials.json");
+        let configured = configured_cache.join("zeroconf/credentials.json");
+        let unaffected = configured.with_file_name("other.json");
+        for path in [&durable, &default, &unaffected] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        fs::create_dir(&configured).unwrap();
+        let stored = StoredCredentials {
+            schema_version: 1,
+            username: "tester".into(),
+            auth_type: 1,
+            auth_data: vec![1],
+        };
+        vault.save_credentials(&stored).unwrap();
+
+        assert!(vault.finish_sign_out().is_err());
+        assert!(!durable.exists() && !default.exists() && !vault.credentials_path().exists());
+        assert!(unaffected.exists());
+        vault.save_credentials(&stored).unwrap();
+        let reloaded = vault.clone();
+        assert!(reloaded.sign_out_pending());
+        assert!(!reloaded.inspect_has_credentials());
+        assert!(reloaded.load_or_migrate_credentials().unwrap().is_none());
+
+        fs::remove_dir(&configured).unwrap();
+        fs::write(&configured, "fixture").unwrap();
+        reloaded.finish_sign_out().unwrap();
+        assert!(!configured.exists() && !reloaded.sign_out_pending());
+        assert!(!reloaded.inspect_has_credentials());
+        assert!(unaffected.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn state_override_disables_default_legacy_cleanup() {
+        let mut vault = temp_vault("sign-out-overrides");
+        let root = vault.state_dir().parent().unwrap().to_path_buf();
+        let legacy = root.join("legacy-cache/oauth/credentials.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "fixture").unwrap();
+        vault.legacy_cache_dir = Some(root.join("legacy-cache"));
+        vault
+            .with_directory_overrides(Some(root.join("override")), None)
+            .finish_sign_out()
+            .unwrap();
+        assert!(legacy.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

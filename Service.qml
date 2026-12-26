@@ -47,6 +47,7 @@ Item {
     property bool devicePicker: false
     property bool discoveringLan: false
     property bool loginBusy: false
+    property bool logoutBusy: false
     property bool editingPlaylist: false
     signal collectionChanged(string playlistId)
     signal accountReset()
@@ -178,7 +179,8 @@ Item {
     }
 
     function acceptAuth(next) {
-        let reset = auth.account_gen !== undefined && (auth.account_gen !== next.account_gen || next.status === "signed_out")
+        let reset = auth.account_gen !== undefined && (auth.account_gen !== next.account_gen
+            || (auth.status !== "signed_out" && next.status === "signed_out"))
         auth = next
         if (reset) {
             saved = ({})
@@ -190,6 +192,7 @@ Item {
             tell("")
             accountReset()
         }
+        if (reset && logoutBusy && next.status === "signed_out" && !next.error_code) tell(t("signedOut"))
         loginBusy = next.status === "pairing" || next.status === "restoring"
         if (next.status !== "restoring") flushDeferred()
     }
@@ -305,9 +308,12 @@ Item {
     function save(item) { rpc("library.set_saved", {uris: [item.uri], saved: !isSaved(item)}) }
 
     function authenticate(action) {
+        if (logoutBusy) return
+        logoutBusy = action === "logout"
         loginBusy = true
         tell("")
         rpc("auth." + action, {}, function(_, error) {
+            if (action === "logout") root.logoutBusy = false
             if (error) root.loginBusy = false
         })
     }

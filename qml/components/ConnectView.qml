@@ -10,7 +10,8 @@ FocusScope {
     readonly property bool installing: !!svc.backend.installing
     readonly property bool setup: !installing && svc.backend.setupNeeded
     readonly property bool pairing: !installing && !setup && auth.status === "pairing" && !!auth.pairing_code
-    readonly property bool busy: !installing && !setup && (!svc.ready || svc.loginBusy && !pairing)
+    readonly property bool busy: !installing && !setup && (!svc.ready || svc.logoutBusy || svc.loginBusy && !pairing)
+    readonly property bool cleanupFailed: auth.error_code === "credential_cleanup_failed"
     readonly property bool retry: !installing && !setup && ["offline", "entitlement_unknown", "provider_incompatible", "premium_required"].includes(auth.status)
     implicitHeight: form.implicitHeight + 16
     clip: true
@@ -24,7 +25,7 @@ FocusScope {
             font.pixelSize: Theme.font.heading
             font.bold: true
             horizontalAlignment: Text.AlignHCenter
-            text: "  " + root.svc.t(root.installing ? "updatingRuntime" : root.setup ? "setup" : root.busy ? "connecting" : root.pairing ? "pair" : "connect")
+            text: "  " + root.svc.t(root.installing ? "updatingRuntime" : root.setup ? "setup" : root.svc.logoutBusy ? "signingOut" : root.busy ? "connecting" : root.pairing ? "pair" : "connect")
         }
         Label {
             Layout.fillWidth: true
@@ -56,9 +57,10 @@ FocusScope {
             visible: !root.busy && !root.installing
             ControlButton {
                 selected: !root.setup
-                label: root.svc.t(root.setup || root.retry ? "retry" : root.pairing ? "browser" : "signIn")
+                label: root.svc.t(root.setup || root.retry ? "retry" : root.cleanupFailed ? "retrySignOut" : root.pairing ? "browser" : "signIn")
                 onClicked: {
                     if (root.setup) root.svc.backend.wake()
+                    else if (root.cleanupFailed) root.svc.authenticate("logout")
                     else if (root.pairing) root.svc.openPairing()
                     else root.svc.authenticate(root.retry ? "restore" : "begin_login")
                 }

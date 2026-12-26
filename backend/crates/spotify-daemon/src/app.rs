@@ -34,6 +34,15 @@ use tokio::task::AbortHandle;
 const RECONNECT_LIMIT: usize = 5;
 const RECONNECT_WINDOW_MS: i64 = 10 * 60 * 1000;
 const WORKER_STABLE_RESET_SECS: u64 = 30;
+const CREDENTIAL_CLEANUP_FAILED: &str = "credential_cleanup_failed";
+
+fn failed_sign_out(account_gen: u64) -> AuthState {
+    AuthState {
+        error_code: CREDENTIAL_CLEANUP_FAILED.into(),
+        error_message: "Could not remove all saved Spotify credentials. Retry sign-out.".into(),
+        ..AuthState::signed_out(account_gen)
+    }
+}
 
 /// RAII guard tracking active mutating RPCs so idle daemon suspension never
 /// interrupts an in-flight write, transfer, or playback command.
@@ -131,7 +140,9 @@ impl AppController {
         let initial_playback = coordinator.snapshot();
         let (mpris_state_tx, mpris_state_rx) = watch::channel(initial_playback);
 
-        let auth = if has_creds {
+        let auth = if vault.sign_out_pending() {
+            failed_sign_out(0)
+        } else if has_creds {
             AuthState {
                 status: AuthStatus::Restoring,
                 credential_store: "file".into(),
@@ -449,6 +460,12 @@ impl AppController {
     async fn restore_session(self: &Arc<Self>) -> Result<AuthState, ApiError> {
         let _guard = MutationGuard::acquire(&self.pending_mutations);
         let _auth_lock = self.auth_op_lock.lock().await;
+        {
+            let st = self.inner.lock().await;
+            if st.auth.error_code == CREDENTIAL_CLEANUP_FAILED {
+                return Ok(st.auth.clone());
+            }
+        }
         let epoch = {
             let mut st = self.inner.lock().await;
             if let Some(h) = st.login_task.take() {
@@ -1952,6 +1969,9 @@ impl AppController {
         let _auth_lock = self.auth_op_lock.lock().await;
         let epoch = {
             let mut st = self.inner.lock().await;
+            if st.auth.error_code == CREDENTIAL_CLEANUP_FAILED {
+                return Ok(st.auth.clone());
+            }
             if let Some(prev) = st.login_task.take() {
                 prev.abort();
             }
@@ -2082,14 +2102,14 @@ impl AppController {
             }
             st.account_session.take()
         };
-        // Clear disk credentials BEFORE awaiting teardown while holding auth_op_lock
-        // so no concurrent restore can read stale credentials (C3).
-        let cleanup_err = self.vault.clear_credentials().err();
+        // Hold auth_op_lock across teardown and disk cleanup so concurrent
+        // restore cannot read stale credentials.
         if let Some(sess) = old_session {
             sess.shutdown_async().await;
         }
         self.worker.stop().await;
         self.lan.discard_all_queues().await;
+        let cleanup_err = self.vault.finish_sign_out().err();
 
         let (auth_out, receiver_out, queue_out, sleep_out) = {
             let mut st = self.inner.lock().await;
@@ -2104,7 +2124,11 @@ impl AppController {
             st.reconnect_budget.reset();
             st.coordinator.reset_for_account_change();
             st.auth.account_gen = st.auth.account_gen.saturating_add(1);
-            st.auth = AuthState::signed_out(st.auth.account_gen);
+            st.auth = if cleanup_err.is_some() {
+                failed_sign_out(st.auth.account_gen)
+            } else {
+                AuthState::signed_out(st.auth.account_gen)
+            };
             self.publish_devices(&st);
             self.publish_playback(&st);
             (
@@ -2129,9 +2153,10 @@ impl AppController {
         self.bus
             .emit("playlists.changed", json!({ "sidebar_playlists": [] }));
         if let Some(err) = cleanup_err {
+            log::warn!("Spotify credential cleanup failed: {err}");
             return Err(ApiError::new(
                 ErrorCode::InternalError,
-                format!("Signed out, but local credential cleanup failed: {err}"),
+                &auth_out.error_message,
             ));
         }
         Ok(auth_out)
