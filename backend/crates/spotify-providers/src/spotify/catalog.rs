@@ -350,21 +350,29 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
         None
     };
 
-    let uris: Vec<String> = state
+    let upcoming_tracks: Vec<_> = state
         .next_tracks
         .iter()
-        .map(|t| t.uri.clone())
-        .filter(|u| u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
+        .filter(|track| {
+            track.uri.starts_with("spotify:track:") || track.uri.starts_with("spotify:episode:")
+        })
         .take(25)
         .collect();
+    let manual_order: Vec<_> = state
+        .next_tracks
+        .iter()
+        .take_while(|track| track.provider == "queue")
+        .take(10)
+        .map(|track| track.uid.clone())
+        .collect();
+    let uris = upcoming_tracks.iter().map(|track| &track.uri);
 
     let track_uris: Vec<String> = uris
-        .iter()
+        .clone()
         .filter(|u| u.starts_with("spotify:track:"))
         .cloned()
         .collect();
     let ep_uris: Vec<String> = uris
-        .iter()
         .filter(|u| u.starts_with("spotify:episode:"))
         .cloned()
         .collect();
@@ -389,13 +397,17 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
         }
     }
 
-    let upcoming: Vec<CollectionEntry> = uris
+    let upcoming: Vec<CollectionEntry> = upcoming_tracks
         .into_iter()
         .enumerate()
-        .filter_map(|(i, u)| {
-            let item = map.get(&u)?.clone();
+        .filter_map(|(i, track)| {
+            let item = map.get(&track.uri)?.clone();
             Some(CollectionEntry {
-                occurrence_id: format!("queue:{i}:{u}"),
+                occurrence_id: if track.provider == "queue" && !track.uid.is_empty() {
+                    format!("queue:manual:{}", track.uid)
+                } else {
+                    format!("queue:{i}:{}", track.uri)
+                },
                 source_index: i as u32,
                 added_at: String::new(),
                 available: true,
@@ -408,6 +420,8 @@ pub async fn get_connect_queue(session: &SpotifySession) -> Result<QueueState, A
         current,
         upcoming,
         complete: false,
+        owner_id: cluster.active_device_id.clone(),
+        manual_order,
     })
 }
 

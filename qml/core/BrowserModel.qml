@@ -30,6 +30,14 @@ QtObject {
     readonly property var rows: makeRows()
     readonly property bool canReorder: !searching && tab === "playlist" && page.editable === true
         && !!page.snapshot_id && !query && sort === "default"
+    readonly property var queueState: svc.queue || ({})
+    readonly property string queueOwner: svc.playback ? svc.playback.active_device_id || "" : ""
+    readonly property bool canMoveQueue: active && tab === "queue" && !searching && !query
+        && !!queueOwner && !!svc.playback.active_is_local && svc.receiver.lifecycle === "ready"
+        && queueState.owner_id === queueOwner && (queueState.manual_order || []).length > 1
+        && queueState.manual_order.every(uid => !!uid)
+        && new Set(queueState.manual_order).size === queueState.manual_order.length
+    property bool movingQueue: false
     signal loaded()
     signal menu(var entry)
 
@@ -46,6 +54,13 @@ QtObject {
             if (!root.searching && (root.tab === "playlists" || (root.tab === "playlist" && (!id || id === root.entity.id))))
                 root.refresh(true)
         }
+    }
+    onQueueOwnerChanged: {
+        if (active && tab === "queue" && !searching) queueRefresh.restart()
+    }
+    property Timer queueRefresh: Timer {
+        interval: 200
+        onTriggered: if (root.active && root.tab === "queue" && !root.searching) root.refresh(false)
     }
     property Timer debounce: Timer { interval: 260; onTriggered: root.refresh(false) }
 
@@ -197,6 +212,30 @@ QtObject {
             for (let part of page.sections || []) section(part.title, part.entries)
         }
         return rows
+    }
+
+    function queueIndex(entry) {
+        if (!canMoveQueue || !entry || !String(entry.occurrence_id).startsWith("queue:manual:")) return -1
+        return queueState.manual_order.indexOf(entry.occurrence_id.slice("queue:manual:".length))
+    }
+
+    function moveQueue(entry, to, snapshot) {
+        let from = queueIndex(entry)
+        if (movingQueue || from < 0 || from === to || to < 0 || to >= queueState.manual_order.length) return false
+        if (snapshot !== queueState || snapshot.owner_id !== queueOwner) return false
+        movingQueue = true
+        svc.rpc("queue.move", {owner_id: snapshot.owner_id, expected: snapshot.manual_order, from: from, to: to},
+            function(data, error) {
+                root.movingQueue = false
+                if (!root.active || root.tab !== "queue" || root.searching) return
+                if (error || !data || !data.queue) root.refresh(false)
+                let selected = root.rows.findIndex(row => row.occurrence_id === entry.occurrence_id)
+                if (selected >= 0) {
+                    root.selected = selected
+                    root.loaded()
+                }
+            })
+        return true
     }
 
     function play(entry) {

@@ -2582,6 +2582,84 @@ impl Handler for Arc<AppController> {
                     }
                     Ok(json!({ "queue": queue }))
                 }
+                "queue.move" => {
+                    let _guard = MutationGuard::acquire(&self.pending_mutations);
+                    let p: QueueMoveParams = serde_json::from_value(req.params)
+                        .map_err(|e| ApiError::new(ErrorCode::InvalidRequest, e.to_string()))?;
+                    if p.expected.len() > 10
+                        || p.from >= p.expected.len()
+                        || p.to >= p.expected.len()
+                        || p.from == p.to
+                        || p.expected.iter().any(|uid| uid.is_empty())
+                        || p.expected
+                            .iter()
+                            .collect::<std::collections::HashSet<_>>()
+                            .len()
+                            != p.expected.len()
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::InvalidRequest,
+                            "Invalid queue move",
+                        ));
+                    }
+                    let session_gen = self.check_account_gen(req.account_gen).await?;
+                    let worker_gen = {
+                        let st = self.inner.lock().await;
+                        let playback = st.coordinator.snapshot();
+                        if st.auth.account_gen != session_gen
+                            || !playback.active_is_local
+                            || p.owner_id.is_empty()
+                            || playback.active_device_id != p.owner_id
+                            || !self.worker.is_ready()
+                            || st.active_worker_gen == 0
+                        {
+                            return Err(ApiError::new(
+                                ErrorCode::Conflict,
+                                "Local queue ownership changed",
+                            ));
+                        }
+                        st.active_worker_gen
+                    };
+                    let moved = self
+                        .worker
+                        .move_queue_entry(worker_gen, p.expected.clone(), p.from, p.to)
+                        .await
+                        .map_err(|err| {
+                            ApiError::new(ErrorCode::MutationUncertain, err.to_string())
+                        })?;
+                    if !moved {
+                        return Err(ApiError::new(
+                            ErrorCode::Conflict,
+                            "Queue changed before the move",
+                        ));
+                    }
+                    let mut st = self.inner.lock().await;
+                    if st.auth.account_gen != session_gen
+                        || st.active_worker_gen != worker_gen
+                        || st.queue.owner_id != p.owner_id
+                        || st.queue.manual_order != p.expected
+                    {
+                        return Ok(json!({}));
+                    }
+                    let uid = st.queue.manual_order.remove(p.from);
+                    st.queue.manual_order.insert(p.to, uid);
+                    let positions: std::collections::HashMap<_, _> = st
+                        .queue
+                        .manual_order
+                        .iter()
+                        .enumerate()
+                        .map(|(index, uid)| (format!("queue:manual:{uid}"), index as u32))
+                        .collect();
+                    for entry in &mut st.queue.upcoming {
+                        if let Some(position) = positions.get(&entry.occurrence_id) {
+                            entry.source_index = *position;
+                        }
+                    }
+                    st.queue.upcoming.sort_by_key(|entry| entry.source_index);
+                    self.bus
+                        .emit("queue.changed", serde_json::to_value(&st.queue).unwrap());
+                    Ok(json!({ "queue": st.queue }))
+                }
                 "queue.add" => {
                     let _guard = MutationGuard::acquire(&self.pending_mutations);
                     let p: QueueAddParams = serde_json::from_value(req.params)

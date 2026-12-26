@@ -92,6 +92,8 @@
   "copyInfo": "Create an editable copy. Unavailable items may be skipped.",
   "copiedRemoved": "Copied %1 · Skipped %2 · Original removed from your library",
   "copiedKept": "Copied %1 · Skipped %2 · Original kept in your library",
+  "moveToFront": "Move to front",
+  "reorderQueue": "Drag to reorder · Shift+↑ / Shift+↓",
   "moveUp": "Move up",
   "moveDown": "Move down",
   "remove": "Remove this occurrence",

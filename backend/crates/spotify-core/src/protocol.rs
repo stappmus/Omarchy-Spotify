@@ -490,6 +490,10 @@ pub struct QueueState {
     pub current: Option<CollectionEntry>,
     pub upcoming: Vec<CollectionEntry>,
     pub complete: bool,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub manual_order: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +717,14 @@ pub struct StartRadioParams {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QueueAddParams {
     pub uri: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QueueMoveParams {
+    pub owner_id: String,
+    pub expected: Vec<String>,
+    pub from: usize,
+    pub to: usize,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

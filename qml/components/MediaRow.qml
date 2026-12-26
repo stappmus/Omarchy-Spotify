@@ -18,6 +18,7 @@ Rectangle {
     readonly property bool playing: !!media.uri && svc.now.uri === media.uri
         && (!browser.context || !svc.playback.occurrence_id || entry.occurrence_id === svc.playback.occurrence_id)
     signal pick()
+    signal queueDragFinished(point point, var snapshot)
     color: hero ? C.Style.normalFill : hover.hovered ? C.Style.hoverFill : current ? C.Style.selectedFill : "transparent"
     border.width: hero || current ? 1 : 0
     border.color: current ? C.Color.accent : C.Style.normalBorderColor
@@ -39,6 +40,33 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: C.Style.space(6)
         spacing: C.Style.space(5)
+        Label {
+            id: grip
+            visible: row.browser.queueIndex(row.entry) >= 0
+            text: "󰇠"
+            muted: true
+            HoverHandler { id: gripHover; cursorShape: queueDrag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
+            DragHandler {
+                id: queueDrag
+                target: null
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                grabPermissions: PointerHandler.CanTakeOverFromItems
+                property var snapshot: null
+                onActiveChanged: {
+                    if (active) {
+                        snapshot = row.browser.queueState
+                        row.pick()
+                    }
+                }
+                onGrabChanged: (transition, eventPoint) => {
+                    if (transition === PointerDevice.UngrabExclusive && snapshot) {
+                        row.queueDragFinished(row.mapFromItem(grip, eventPoint.position.x, eventPoint.position.y), snapshot)
+                        snapshot = null
+                    } else if (transition === PointerDevice.CancelGrabExclusive) snapshot = null
+                }
+            }
+            Tip { visible: gripHover.hovered && !queueDrag.active; message: row.svc.t("reorderQueue") }
+        }
         ArtworkTile {
             Layout.preferredWidth: parent.height
             Layout.preferredHeight: parent.height

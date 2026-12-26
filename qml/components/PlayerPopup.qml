@@ -111,6 +111,10 @@ QQ.Popup {
                 })
             if (media.kind === "playlist" && !media.editable)
                 add("makeCopy", function() { popup.show("makeCopy", popup.entry) })
+            if (browser.queueIndex(entry) > 0) {
+                const snapshot = browser.queueState
+                add("moveToFront", function() { popup.browser.moveQueue(popup.entry, 0, snapshot); popup.close() })
+            }
             if (entry.occurrence_id && browser.tab === "playlist" && !browser.searching && browser.page.editable && browser.page.snapshot_id) {
                 if (browser.canReorder && entry.source_index > 0)
                     add("moveUp", function() { popup.browser.edit(popup.entry, -1, popup.snapshotId); popup.close() })

@@ -14,6 +14,8 @@ TestCase {
         property bool ready: true
         property bool signedIn: true
         property var queue: ({})
+        property var playback: ({})
+        property var receiver: ({})
         property var playlists: []
         signal accountReset()
         signal resynced()
@@ -31,6 +33,9 @@ TestCase {
     Component { id: modelComponent; BrowserModel { active: true } }
     function init() {
         calls = []
+        engine.queue = ({})
+        engine.playback = ({})
+        engine.receiver = ({})
         edits = []
         conflict = ""
         browser = createTemporaryObject(modelComponent, suite, {svc:engine})
@@ -70,6 +75,22 @@ TestCase {
         last().reply({results:{track:{items:[entry(3)]}}},null)
         previous.reply({results:{track:{items:[entry(1)]}}},null)
         compare(browser.rows[0].source_index,3)
+    }
+    function test_moveLocalQueueOccurrence() {
+        engine.playback = {active_device_id:"local",active_is_local:true}
+        engine.receiver = {lifecycle:"ready"}
+        let first = Object.assign(entry(0), {occurrence_id:"queue:manual:a"})
+        let second = Object.assign(entry(1), {occurrence_id:"queue:manual:b"})
+        let queue = {owner_id:"local",manual_order:["a","b"],upcoming:[first,second]}
+        engine.queue = queue
+        browser.tab = "queue"
+        verify(browser.moveQueue(second, 0, queue))
+        compare(last().method, "queue.move")
+        compare(last().params, {owner_id:"local",expected:["a","b"],from:1,to:0})
+        verify(!browser.moveQueue(first, 1, queue))
+        last().reply({queue:queue}, null)
+        engine.playback = {active_device_id:"remote",active_is_local:false}
+        verify(!browser.moveQueue(second, 0, queue))
     }
     function test_playlistConflicts() {
         browser.go("playlist",{id:"abc"})

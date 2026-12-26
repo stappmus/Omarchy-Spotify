@@ -125,6 +125,13 @@ enum SupervisorCmd {
         payload: WorkerPayload,
         reply: oneshot::Sender<Result<()>>,
     },
+    MoveQueueEntry {
+        worker_gen: u64,
+        expected: Vec<String>,
+        from: usize,
+        to: usize,
+        reply: oneshot::Sender<bool>,
+    },
     Stop {
         reply: oneshot::Sender<()>,
     },
@@ -215,6 +222,30 @@ impl WorkerAudioEngine {
         reply_rx
             .await
             .map_err(|_| anyhow!("audio supervisor dropped command reply"))?
+    }
+
+    pub async fn move_queue_entry(
+        &self,
+        worker_gen: u64,
+        expected: Vec<String>,
+        from: usize,
+        to: usize,
+    ) -> Result<bool> {
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .send(SupervisorCmd::MoveQueueEntry {
+                worker_gen,
+                expected,
+                from,
+                to,
+                reply,
+            })
+            .await
+            .map_err(|_| anyhow!("audio supervisor unavailable"))?;
+        tokio::time::timeout(std::time::Duration::from_secs(3), result)
+            .await
+            .map_err(|_| anyhow!("Queue move could not be confirmed"))?
+            .map_err(|_| anyhow!("Local audio receiver stopped"))
     }
 
     pub async fn stop(&self) {
@@ -320,6 +351,13 @@ async fn supervisor_loop(
                             _ => Err(anyhow!("local audio receiver is not running")),
                         };
                         let _ = reply.send(res);
+                    }
+                    SupervisorCmd::MoveQueueEntry {worker_gen, expected, from, to, reply} => {
+                        if let Some(cur) = active.as_ref().filter(|cur| cur.worker_gen == worker_gen) {
+                            let _ = cur.controller.send(NativePlayerCommand::MoveQueueEntry {expected, from, to, reply});
+                        } else {
+                            let _ = reply.send(false);
+                        }
                     }
                     SupervisorCmd::Stop { reply } => {
                         if let Some(old) = active.take() {

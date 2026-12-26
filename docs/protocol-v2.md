@@ -405,6 +405,12 @@ Separates **Observed** state from **Requested** pending intent so the UI never f
 | `playback.start_radio` | `{ "seed_uri": string, "seed_name"?: string, "seed_artist"?: string }` | `{ "source": "spotify_radio" \| "recommendations" \| "artist_fallback", "title": string, "playback": PlaybackState }` |
 | `queue.get` | `{}` | `{ "queue": QueueState }` |
 | `queue.add` | `{ "uri": string }` | `{}` |
+| `queue.move` | `{ "owner_id": string, "expected": string[], "from": integer, "to": integer }` | `{ "queue": QueueState }` or `{}` |
+
+`queue.get` includes the owner ID and the ordered IDs of the published manual queue entries.
+A move uses that exact order and zero-based final indices. The active local receiver
+validates the order immediately before moving the entry. A changed order or owner
+returns `conflict`. Remote playback and context-generated tracks are excluded.
 
 ### 4.4 Devices & LAN
 | Method | Params | Result |

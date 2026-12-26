@@ -125,8 +125,18 @@ FocusScope {
             }
             keyNavigationEnabled: false
             Keys.onPressed: event => {
-                if (event.modifiers) return
                 let key = event.key
+                let browser = view.browser
+                if (event.modifiers === Qt.ShiftModifier && (key === Qt.Key_Up || key === Qt.Key_Down)) {
+                    let from = browser.queueIndex(view.selectedEntry)
+                    if (from >= 0) {
+                        if (!event.isAutoRepeat)
+                            browser.moveQueue(view.selectedEntry, from + (key === Qt.Key_Up ? -1 : 1), browser.queueState)
+                        event.accepted = true
+                    }
+                    return
+                }
+                if (event.modifiers) return
                 let delta = key === Qt.Key_Down || key === Qt.Key_J ? 1 : key === Qt.Key_Up || key === Qt.Key_K ? -1 : 0
                 if (!delta) return
                 let next = currentIndex + delta
@@ -161,6 +171,12 @@ FocusScope {
                     entry: line.modelData
                     current: line.owner.activeFocus && line.ListView.isCurrentItem
                     onPick: line.owner.pageView.choose(line.index)
+                    onQueueDragFinished: (point, snapshot) => {
+                        let target = media.mapToItem(line.owner.contentItem, point.x, point.y)
+                        let index = line.owner.indexAt(target.x, target.y)
+                        if (index >= 0)
+                            browser.moveQueue(entry, browser.queueIndex(browser.rows[index]), snapshot)
+                    }
                 }
             }
             Label {

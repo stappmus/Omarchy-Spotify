@@ -321,6 +321,7 @@ impl MockController {
                 current: Some(entries_pl1[0].clone()),
                 upcoming: entries_pl1[1..].to_vec(),
                 complete: true,
+                ..QueueState::default()
             },
             sleep: SleepState::default(),
             playlists: vec![pl1, pl2.clone()],

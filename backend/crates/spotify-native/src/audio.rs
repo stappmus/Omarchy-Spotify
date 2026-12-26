@@ -41,7 +41,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 type Aes128Ctr = ctr::Ctr128BE<aes::Aes128>;
 
@@ -156,6 +156,12 @@ pub enum NativePlayerCommand {
     },
     AddToQueue {
         uri: String,
+    },
+    MoveQueueEntry {
+        expected: Vec<String>,
+        from: usize,
+        to: usize,
+        reply: oneshot::Sender<bool>,
     },
     Shutdown,
 }
@@ -1402,6 +1408,32 @@ struct QueueEntry {
     uid: String,
 }
 
+const PUBLISHED_QUEUE_LIMIT: usize = 10;
+
+fn move_queue_entry(
+    queue: &mut VecDeque<QueueEntry>,
+    expected: &[String],
+    from: usize,
+    to: usize,
+) -> bool {
+    if from == to
+        || from >= expected.len()
+        || to >= expected.len()
+        || queue.len().min(PUBLISHED_QUEUE_LIMIT) != expected.len()
+        || expected.iter().any(String::is_empty)
+        || expected.iter().collect::<HashSet<_>>().len() != expected.len()
+        || !queue
+            .iter()
+            .zip(expected)
+            .all(|(entry, uid)| entry.uid == *uid)
+    {
+        return false;
+    }
+    let entry = queue.remove(from).expect("queue length verified");
+    queue.insert(to, entry);
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartTrackOutcome {
     Started,
@@ -1566,7 +1598,7 @@ impl ReceiverState {
         });
 
         let mut next_tracks = Vec::new();
-        for q in self.user_queue.iter().take(10) {
+        for q in self.user_queue.iter().take(PUBLISHED_QUEUE_LIMIT) {
             next_tracks.push(connect::ProvidedTrack {
                 uri: q.uri.clone(),
                 uid: q.uid.clone(),
@@ -2184,6 +2216,21 @@ impl ReceiverState {
                     uid: format!("q{:x}", rand::random::<u32>()),
                 });
                 self.schedule_connect_state(connect::REASON_PLAYER_STATE_CHANGED, true);
+            }
+            NativePlayerCommand::MoveQueueEntry {
+                expected,
+                from,
+                to,
+                reply,
+            } => {
+                let moved = !reply.is_closed()
+                    && self.active
+                    && self.confirmed_active.load(Ordering::SeqCst)
+                    && move_queue_entry(&mut self.user_queue, &expected, from, to);
+                if moved {
+                    self.schedule_connect_state(connect::REASON_PLAYER_STATE_CHANGED, true);
+                }
+                let _ = reply.send(moved);
             }
             NativePlayerCommand::Shutdown => {
                 self.stop_stream();
@@ -2932,6 +2979,71 @@ fn best_image_hex(images: &[metadata::Image]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_move_preserves_duplicate_tracks_and_rejects_stale_order() {
+        let mut queue = VecDeque::from([
+            QueueEntry {
+                uri: "spotify:track:duplicate".into(),
+                uid: "first".into(),
+            },
+            QueueEntry {
+                uri: "spotify:track:duplicate".into(),
+                uid: "second".into(),
+            },
+            QueueEntry {
+                uri: "spotify:track:other".into(),
+                uid: "third".into(),
+            },
+        ]);
+        let expected = vec!["first".into(), "second".into(), "third".into()];
+        assert!(move_queue_entry(&mut queue, &expected, 1, 0));
+        assert!(!move_queue_entry(&mut queue, &expected, 2, 0));
+        assert_eq!(
+            queue
+                .iter()
+                .map(|entry| entry.uid.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "first", "third"]
+        );
+    }
+
+    #[test]
+    fn queue_move_checks_published_ids_and_leaves_unpublished_tail() {
+        let mut queue: VecDeque<_> = (0..PUBLISHED_QUEUE_LIMIT + 2)
+            .map(|index| QueueEntry {
+                uri: "spotify:track:duplicate".into(),
+                uid: index.to_string(),
+            })
+            .collect();
+        let expected: Vec<_> = queue
+            .iter()
+            .take(PUBLISHED_QUEUE_LIMIT)
+            .map(|entry| entry.uid.clone())
+            .collect();
+        let mut invalid = expected.clone();
+        invalid[0].clear();
+        queue[0].uid.clear();
+        assert!(!move_queue_entry(&mut queue, &invalid, 0, 1));
+        invalid[0] = invalid[1].clone();
+        queue[0].uid = invalid[0].clone();
+        assert!(!move_queue_entry(&mut queue, &invalid, 0, 1));
+        queue[0].uid = expected[0].clone();
+        assert!(move_queue_entry(
+            &mut queue,
+            &expected,
+            PUBLISHED_QUEUE_LIMIT - 1,
+            0
+        ));
+        assert_eq!(
+            queue[PUBLISHED_QUEUE_LIMIT].uid,
+            PUBLISHED_QUEUE_LIMIT.to_string()
+        );
+        assert_eq!(
+            queue[PUBLISHED_QUEUE_LIMIT + 1].uid,
+            (PUBLISHED_QUEUE_LIMIT + 1).to_string()
+        );
+    }
 
     #[test]
     fn volume_to_gain_is_monotonic_cubic() {
