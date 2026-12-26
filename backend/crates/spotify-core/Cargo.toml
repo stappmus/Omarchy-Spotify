@@ -1,0 +1,12 @@
+[package]
+name = "spotify-core"
+description = "Pure domain models, protocol v2 contract, and deterministic state machines for Omarchy Spotify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
