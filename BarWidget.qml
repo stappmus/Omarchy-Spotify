@@ -20,6 +20,7 @@ Ui.BarWidget {
     property bool opened: false
     property bool context: false
     property bool popoutSwitchClosing: false
+    visible: setting("showBarWidget", "On") !== "Off"
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
 

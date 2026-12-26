@@ -146,6 +146,7 @@
   "Always connected": "Always connected",
   "On demand": "On demand",
   "setting.idleShutdownMinutes": "Sleep empty local receiver",
+  "setting.showBarWidget": "Show Spotify in bar",
   "setting.showMiniPlayer": "Open mini-player from bar",
   "On": "On",
   "Off": "Off",
