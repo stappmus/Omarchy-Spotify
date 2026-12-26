@@ -12,6 +12,7 @@ FocusScope {
     property bool mini: false
     readonly property var p: svc.playback
     readonly property var item: svc.now
+    readonly property bool saved: svc.isSaved(item)
     readonly property bool narrow: width < 820
     readonly property bool ticking: showing && visible && svc.playing && p.duration_ms > 0
     property double nowMs: Date.now()
@@ -81,6 +82,13 @@ FocusScope {
                 text: root.item.album ? root.item.album.name || String(root.item.album) : ""
                 enabled: !!(root.item.album && root.item.album.id)
             }
+        }
+        ControlButton {
+            visible: (root.item.kind === "track" || root.item.kind === "episode") && !!root.item.uri
+            icon: root.saved ? "󰋑" : "󰋕"
+            selected: root.saved
+            description: root.svc.t(root.saved ? "unsave" : "save")
+            onClicked: root.svc.save(root.item)
         }
     }
     RowLayout {

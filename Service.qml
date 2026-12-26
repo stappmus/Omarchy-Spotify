@@ -21,6 +21,7 @@ Item {
     readonly property bool artwork: settings.showArtwork !== "Off"
     readonly property bool showLyrics: settings.showLyrics !== "Off"
     readonly property var now: playback.item || playback.resume_preview || hint.resume_preview || ({})
+    readonly property string nowUri: now.uri || ""
     readonly property var pending: playback.pending_operation || ({})
     readonly property var alternateDevice: devices.find(d => !d.is_active && !d.is_local
         && d.reachability === "online" && d.capabilities && d.capabilities.transfer === "connect")
@@ -118,7 +119,10 @@ Item {
         id: transport
         client.surfacesVisible: Object.keys(root.surfaces).length > 0
         client.devicesVisible: root.devicePicker && client.surfacesVisible
-        client.onSurfacesVisibleChanged: client.demand()
+        client.onSurfacesVisibleChanged: {
+            client.demand()
+            root.checkNowSaved()
+        }
         client.onDevicesVisibleChanged: client.demand()
         client.onSnapshot: data => root.acceptSnapshot(data)
         client.onEventReceived: (name, data) => root.applyEvent(name, data)
@@ -132,6 +136,13 @@ Item {
         onInstallFailed: {
             if (!setupNeeded) root.tell(root.t("installFailed"), "install_failed")
         }
+    }
+
+    onNowUriChanged: checkNowSaved()
+    onSignedInChanged: checkNowSaved()
+
+    function checkNowSaved() {
+        if (nowUri) checkSaved([{item: now}])
     }
 
     function surface(key, shown) {
@@ -292,8 +303,9 @@ Item {
             if (uris.length === 50) break
         }
         if (!uris.length) return
+        let accountGen = auth.account_gen
         client.request("library.check", {uris:uris}, function(data) {
-            if (!data || !data.saved) return
+            if (accountGen !== root.auth.account_gen || !data || !data.saved) return
             let fresh = ({})
             for (let uri of uris)
                 if (root.saved[uri] === undefined && typeof data.saved[uri] === "boolean") fresh[uri] = data.saved[uri]
