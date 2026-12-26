@@ -1,20 +1,19 @@
 //! External desktop MPRIS adapter driven purely by the daemon's authoritative
-//! `PlaybackState` watch channel. Exports local playback cleanly and never
-//! exposes or mutates remote Connect playback through desktop media keys.
+//! `PlaybackState` watch channel. Desktop transport can target the current
+//! Spotify Connect owner as well as local playback.
 
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus as MprisPlaybackStatus, PlayerInterface,
     Property, RootInterface, Server, Signal, Time, TrackId, Volume,
     zbus::{Result as ZbusResult, fdo},
 };
-use spotify_core::protocol::{PlaybackState, PlaybackStatus, RepeatMode};
+use spotify_core::protocol::{CapabilityTransport, PlaybackState, PlaybackStatus, RepeatMode};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Clone, Debug)]
 pub enum MprisAction {
     Play,
     Pause,
-    Toggle,
     Stop,
     Next,
     Previous,
@@ -23,6 +22,44 @@ pub enum MprisAction {
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     OpenUri(String),
+    Remote {
+        device_id: String,
+        action: RemoteTransport,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RemoteTransport {
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+impl RemoteTransport {
+    fn available(self, state: &PlaybackState) -> bool {
+        let capability = match self {
+            Self::Play => state.capabilities.play,
+            Self::Pause => state.capabilities.pause,
+            Self::Next => state.capabilities.next,
+            Self::Previous => state.capabilities.previous,
+        };
+        let expected = if state.active_is_local {
+            CapabilityTransport::Local
+        } else {
+            CapabilityTransport::Connect
+        };
+        has_current_item(state) && capability == expected
+    }
+}
+
+fn has_current_item(state: &PlaybackState) -> bool {
+    state.item.is_some()
+        && (state.active_is_local || !state.active_device_id.is_empty())
+        && matches!(
+            state.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Buffering
+        )
 }
 
 struct MprisAdapter {
@@ -42,6 +79,29 @@ impl MprisAdapter {
             return Ok(());
         }
         self.send(action)
+    }
+
+    fn transport(&self, action: RemoteTransport, local: MprisAction) -> fdo::Result<()> {
+        self.transport_for(&self.current(), action, local)
+    }
+
+    fn transport_for(
+        &self,
+        state: &PlaybackState,
+        action: RemoteTransport,
+        local: MprisAction,
+    ) -> fdo::Result<()> {
+        if !action.available(state) {
+            return Ok(());
+        }
+        if state.active_is_local {
+            self.send(local)
+        } else {
+            self.send(MprisAction::Remote {
+                device_id: state.active_device_id.clone(),
+                action,
+            })
+        }
     }
 
     fn current(&self) -> PlaybackState {
@@ -90,22 +150,35 @@ impl RootInterface for MprisAdapter {
 
 impl PlayerInterface for MprisAdapter {
     async fn next(&self) -> fdo::Result<()> {
-        self.send_if_local(MprisAction::Next)
+        self.transport(RemoteTransport::Next, MprisAction::Next)
     }
     async fn previous(&self) -> fdo::Result<()> {
-        self.send_if_local(MprisAction::Previous)
+        self.transport(RemoteTransport::Previous, MprisAction::Previous)
     }
     async fn pause(&self) -> fdo::Result<()> {
-        self.send_if_local(MprisAction::Pause)
+        self.transport(RemoteTransport::Pause, MprisAction::Pause)
     }
     async fn play_pause(&self) -> fdo::Result<()> {
-        self.send_if_local(MprisAction::Toggle)
+        let state = self.current();
+        let action = if matches!(
+            state.status,
+            PlaybackStatus::Playing | PlaybackStatus::Buffering
+        ) {
+            RemoteTransport::Pause
+        } else {
+            RemoteTransport::Play
+        };
+        let local = match action {
+            RemoteTransport::Pause => MprisAction::Pause,
+            _ => MprisAction::Play,
+        };
+        self.transport_for(&state, action, local)
     }
     async fn stop(&self) -> fdo::Result<()> {
         self.send_if_local(MprisAction::Stop)
     }
     async fn play(&self) -> fdo::Result<()> {
-        self.send_if_local(MprisAction::Play)
+        self.transport(RemoteTransport::Play, MprisAction::Play)
     }
 
     async fn seek(&self, offset: Time) -> fdo::Result<()> {
@@ -208,7 +281,7 @@ impl PlayerInterface for MprisAdapter {
         Ok(can_seek(&self.current()))
     }
     async fn can_control(&self) -> fdo::Result<bool> {
-        Ok(self.current().active_is_local)
+        Ok(true)
     }
 }
 
@@ -233,7 +306,11 @@ pub async fn serve(
                 }
                 let next = state_rx.borrow().clone();
                 let mut props = Vec::new();
-                let ownership_changed = next.active_is_local != previous.active_is_local;
+                let ownership_changed = next.active_is_local != previous.active_is_local
+                    || next.active_device_id != previous.active_device_id;
+                if next.active_is_local != previous.active_is_local {
+                    props.push(Property::CanQuit(next.active_is_local));
+                }
 
                 if ownership_changed || to_mpris_status(&next) != to_mpris_status(&previous) {
                     props.push(Property::PlaybackStatus(to_mpris_status(&next)));
@@ -295,7 +372,7 @@ pub async fn serve(
 }
 
 fn interpolated_position_ms(state: &PlaybackState) -> u32 {
-    if !state.active_is_local {
+    if !has_current_item(state) {
         return 0;
     }
     let mut pos = i64::from(state.position_ms);
@@ -316,19 +393,19 @@ fn interpolated_position_ms(state: &PlaybackState) -> u32 {
 }
 
 fn can_next(state: &PlaybackState) -> bool {
-    state.active_is_local && state.capabilities.next.is_available()
+    RemoteTransport::Next.available(state)
 }
 
 fn can_prev(state: &PlaybackState) -> bool {
-    state.active_is_local && state.capabilities.previous.is_available()
+    RemoteTransport::Previous.available(state)
 }
 
 fn can_play(state: &PlaybackState) -> bool {
-    state.active_is_local && state.capabilities.play.is_available()
+    RemoteTransport::Play.available(state)
 }
 
 fn can_pause(state: &PlaybackState) -> bool {
-    state.active_is_local && state.capabilities.pause.is_available()
+    RemoteTransport::Pause.available(state)
 }
 
 fn can_seek(state: &PlaybackState) -> bool {
@@ -347,7 +424,7 @@ fn effective_volume(state: &PlaybackState) -> Volume {
 }
 
 fn to_mpris_status(state: &PlaybackState) -> MprisPlaybackStatus {
-    if !state.active_is_local {
+    if !has_current_item(state) {
         return MprisPlaybackStatus::Stopped;
     }
     match state.status {
@@ -370,7 +447,7 @@ fn to_loop_status(state: &PlaybackState) -> LoopStatus {
 
 fn to_metadata(state: &PlaybackState) -> Metadata {
     let mut md = Metadata::new();
-    if !state.active_is_local {
+    if !has_current_item(state) {
         return md;
     }
     let Some(item) = state.item.as_ref() else {
@@ -403,4 +480,47 @@ fn track_id_for(uri: &str) -> TrackId {
         .collect();
     TrackId::try_from(format!("/org/omarchy/spotify/track/{sanitized}"))
         .unwrap_or_else(|_| TrackId::try_from("/org/omarchy/spotify/track/current").unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spotify_core::protocol::{DeviceCapabilities, MediaItem};
+
+    #[test]
+    fn paused_connect_owner_can_resume_from_media_keys() {
+        let state = PlaybackState {
+            active_device_id: "remote-owner".into(),
+            status: PlaybackStatus::Paused,
+            item: Some(MediaItem {
+                name: "Remote track".into(),
+                ..Default::default()
+            }),
+            capabilities: DeviceCapabilities::full_connect(false),
+            ..Default::default()
+        };
+        let (source, receiver) = watch::channel(state);
+        let (actions, mut commands) = mpsc::channel(2);
+        let adapter = MprisAdapter {
+            state: receiver,
+            actions,
+        };
+        assert_eq!(
+            to_mpris_status(&adapter.current()),
+            MprisPlaybackStatus::Paused
+        );
+        adapter
+            .transport(RemoteTransport::Play, MprisAction::Play)
+            .unwrap();
+        assert!(
+            matches!(commands.try_recv().unwrap(), MprisAction::Remote { device_id, action: RemoteTransport::Play } if device_id == "remote-owner")
+        );
+
+        source.send_modify(|current| current.item = None);
+        assert!(!can_play(&adapter.current()));
+        adapter
+            .transport(RemoteTransport::Play, MprisAction::Play)
+            .unwrap();
+        assert!(commands.try_recv().is_err());
+    }
 }

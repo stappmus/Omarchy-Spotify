@@ -16,7 +16,7 @@ use spotify_core::protocol::*;
 use spotify_core::worker_protocol::WorkerEvent;
 use spotify_providers::audio_engine::{WorkerAudioEngine, WorkerPayload, WorkerStartConfig};
 use spotify_providers::lan::{HelperLanController, LanControlCommand};
-use spotify_providers::mpris::MprisAction;
+use spotify_providers::mpris::{MprisAction, RemoteTransport};
 use spotify_providers::spotify::catalog;
 use spotify_providers::spotify::device_login::PendingLogin;
 use spotify_providers::spotify::library;
@@ -232,7 +232,16 @@ impl AppController {
 
     fn publish_playback(&self, st: &InnerState) {
         let snap = st.coordinator.snapshot();
-        let _ = self.mpris_state_tx.send(snap.clone());
+        let desktop = if !snap.active_is_local
+            && !st.coordinator.connect.as_ref().is_some_and(|cluster| {
+                !cluster.active_device_id.is_empty()
+                    && cluster.active_device_id == snap.active_device_id
+            }) {
+            PlaybackState::default()
+        } else {
+            snap.clone()
+        };
+        let _ = self.mpris_state_tx.send(desktop);
         self.bus
             .emit("playback.changed", serde_json::to_value(&snap).unwrap());
     }
@@ -1297,7 +1306,6 @@ impl AppController {
         let _ = match action {
             MprisAction::Play => self.dispatch_play(None).await.map(|_| ()),
             MprisAction::Pause => self.dispatch_pause(None).await.map(|_| ()),
-            MprisAction::Toggle => self.dispatch_toggle(None).await.map(|_| ()),
             MprisAction::Stop => self.stop_local(None).await.map(|_| ()),
             MprisAction::Next => self
                 .dispatch_simple(PlaybackAction::Next, None)
@@ -1311,6 +1319,9 @@ impl AppController {
             MprisAction::SetVolume(pct) => self.dispatch_volume(pct, false, None).await.map(|_| ()),
             MprisAction::SetShuffle(en) => self.dispatch_shuffle(en, None).await.map(|_| ()),
             MprisAction::SetRepeat(mode) => self.dispatch_repeat(mode, None).await.map(|_| ()),
+            MprisAction::Remote { device_id, action } => {
+                self.dispatch_mpris_remote(&device_id, action).await
+            }
             MprisAction::OpenUri(uri) => {
                 if validate_spotify_uri(&uri) {
                     let is_ctx = uri.starts_with("spotify:album:")
@@ -1329,6 +1340,35 @@ impl AppController {
                 }
             }
         };
+    }
+
+    async fn dispatch_mpris_remote(
+        &self,
+        device_id: &str,
+        action: RemoteTransport,
+    ) -> Result<(), ApiError> {
+        let (session, session_gen) = self.require_session(None).await?;
+        let (action, endpoint) = match action {
+            RemoteTransport::Play => (PlaybackAction::Play, "resume"),
+            RemoteTransport::Pause => (PlaybackAction::Pause, "pause"),
+            RemoteTransport::Next => (PlaybackAction::Next, "skip_next"),
+            RemoteTransport::Previous => (PlaybackAction::Previous, "skip_prev"),
+        };
+        {
+            let st = self.inner.lock().await;
+            if st.auth.account_gen != session_gen
+                || !st.coordinator.connect.as_ref().is_some_and(|cluster| {
+                    cluster.active_device_id == device_id && cluster.item.is_some()
+                })
+            {
+                return Ok(());
+            }
+            let target = st.coordinator.resolve_target(action, Some(device_id))?;
+            if target.is_local || target.transport != CapabilityTransport::Connect {
+                return Ok(());
+            }
+        }
+        catalog::connect_send_command(&session, device_id, json!({ "endpoint": endpoint })).await
     }
 
     async fn send_volume_now(
