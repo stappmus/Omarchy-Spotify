@@ -91,6 +91,21 @@ pub struct ConnectObserver {
 }
 
 impl ConnectObserver {
+    async fn get_or_start(
+        slot: &Mutex<Option<Arc<Self>>>,
+        start: impl Future<Output = Result<Arc<Self>>>,
+    ) -> Result<Arc<Self>> {
+        let mut guard = slot.lock().await;
+        if let Some(existing) = guard.as_ref()
+            && !existing.is_closed()
+        {
+            return Ok(Arc::clone(existing));
+        }
+        let observer = start.await?;
+        *guard = Some(Arc::clone(&observer));
+        Ok(observer)
+    }
+
     pub async fn start(session: &Arc<NativeSession>) -> Result<Arc<Self>> {
         let dealer = session.dealer().await?;
         let mut conn_ids = dealer.subscribe_connection_ids();
@@ -281,15 +296,7 @@ impl SpotifySession {
     }
 
     pub async fn observer(&self) -> Result<Arc<ConnectObserver>> {
-        let mut guard = self.observer.lock().await;
-        if let Some(existing) = guard.as_ref()
-            && !existing.is_closed()
-        {
-            return Ok(Arc::clone(existing));
-        }
-        let started = ConnectObserver::start(&self.session).await?;
-        *guard = Some(Arc::clone(&started));
-        Ok(started)
+        ConnectObserver::get_or_start(&self.observer, ConnectObserver::start(&self.session)).await
     }
 
     pub async fn get_tracks(&self, uris: &[String]) -> Result<Vec<Option<Arc<Track>>>> {
@@ -542,6 +549,58 @@ fn map_device_type(device_type: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupted_observer_start_does_not_block_retry() {
+        let slot = Mutex::new(None);
+        let mut started = false;
+        {
+            let mut first = Box::pin(ConnectObserver::get_or_start(&slot, async {
+                started = true;
+                std::future::pending().await
+            }));
+            tokio::select! {
+                biased;
+                _ = &mut first => panic!("observer should still be starting"),
+                _ = std::future::ready(()) => {}
+            }
+        }
+        assert!(started);
+        assert!(
+            slot.try_lock()
+                .expect("cancelled startup released the lock")
+                .is_none()
+        );
+
+        let failed = ConnectObserver::get_or_start(&slot, async {
+            Err(anyhow::anyhow!("registration failed"))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert!(
+            slot.try_lock()
+                .expect("failed startup released the lock")
+                .is_none()
+        );
+
+        let (updates, _) = broadcast::channel(1);
+        let (_closed_tx, closed) = watch::channel(false);
+        let observer = Arc::new(ConnectObserver {
+            cluster: StdMutex::new(Cluster::default()),
+            updates,
+            closed,
+        });
+        let retry = ConnectObserver::get_or_start(&slot, async { Ok(Arc::clone(&observer)) })
+            .await
+            .expect("observer startup can be retried");
+        let cached = ConnectObserver::get_or_start(&slot, async {
+            panic!("a live observer should be reused")
+        })
+        .await
+        .unwrap();
+        assert!(Arc::ptr_eq(&retry, &observer));
+        assert!(Arc::ptr_eq(&cached, &observer));
+    }
 
     #[test]
     fn device_display_name_prefers_selected_or_fallback_alias_over_raw_device_id() {
