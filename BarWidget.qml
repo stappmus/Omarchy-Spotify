@@ -4,13 +4,28 @@ import "qml/components/theme"
 import qs.Ui as Ui
 import "qml/components"
 import "qml/core/Format.js" as F
+import "SpotifyBridge.js" as Bridge
 
 Ui.BarWidget {
     id: root
     moduleName: "quickshell.spotify"
     readonly property var barApi: bar
     readonly property var host: barApi ? barApi.shell : null
-    readonly property var svc: host ? host.serviceFor(moduleName) : null
+    function ownService() {
+        var live = host && typeof host.serviceFor === "function" ? host.serviceFor(moduleName) : null
+        return live ? live : Bridge.current()
+    }
+    property var svc: ownService()
+    Timer {
+        interval: 1000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: {
+            var next = root.ownService()
+            if (next !== root.svc) root.svc = next
+        }
+    }
     readonly property var media: svc ? svc.now : ({})
     readonly property string title: media.name || media.title || ""
     readonly property string artist: F.artist(media)

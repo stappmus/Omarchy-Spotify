@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons as Commons
 import "qml/core"
 import "qml/core/Format.js" as F
+import "SpotifyBridge.js" as Bridge
 
 Item {
     id: root
@@ -364,7 +365,11 @@ Item {
         checkBackendVersion()
     }
     onShellChanged: if (shell) readSettings()
-    Component.onCompleted: readSettings()
+    Component.onCompleted: {
+        readSettings()
+        Bridge.publish(root)
+    }
+    Component.onDestruction: Bridge.clear(root)
     Connections {
         target: root.shell
         ignoreUnknownSignals: true
